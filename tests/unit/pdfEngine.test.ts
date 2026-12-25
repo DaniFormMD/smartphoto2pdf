@@ -38,7 +38,7 @@ function makeMockPhotoItem(
     height,
     sizeBytes: width * height,
     thumbnailUrl: '',
-    workingUrl: '',
+    workingUrl: null,
     rotation: 0,
     cropEnabled: false,
     cropQuad: { ...FULL_FRAME_QUAD },
@@ -46,6 +46,8 @@ function makeMockPhotoItem(
     detectedConfidence: 0,
     filter: 'original',
     exifDate,
+    exifTimestampMs: null,
+    visualProfile: null,
     ocrResult: null,
   };
 }

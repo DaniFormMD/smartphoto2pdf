@@ -2,66 +2,76 @@
 
 :root {
   color-scheme: light dark;
-  --bg-canvas: #f3f5f8;
-  --bg-surface: #ffffff;
-  --bg-subtle: #e9edf3;
-  --bg-dock: rgba(255, 255, 255, 0.9);
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --border-hairline: rgba(15, 23, 42, 0.1);
-  --accent: #1d5ce5;
-  --accent-strong: #1546b3;
-  --accent-soft: rgba(29, 92, 229, 0.12);
-  --success: #0e8a5f;
-  --success-soft: rgba(14, 138, 95, 0.12);
-  --danger: #d12f3c;
-  --danger-soft: rgba(209, 47, 60, 0.12);
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 18px rgba(15, 23, 42, 0.05);
-  --shadow-sheet: 0 -10px 36px rgba(15, 23, 42, 0.16);
+  /* Archival Linen & Letterpress Ink — Matte, Zero-HDR Palette */
+  --bg-canvas: #f2efe9;
+  --bg-surface: #faf8f4;
+  --bg-subtle: #e7e2d8;
+  --bg-dock: rgba(242, 239, 233, 0.94);
+  --text-primary: #181715;
+  --text-secondary: #57524b;
+  --text-muted: #7c756b;
+  --border-hairline: rgba(24, 23, 21, 0.14);
+  --border-strong: rgba(24, 23, 21, 0.28);
+  --accent: #9a3224;
+  --accent-strong: #7e261a;
+  --accent-soft: rgba(154, 50, 36, 0.1);
+  --ink-btn: #181715;
+  --ink-btn-text: #faf8f4;
+  --success: #2c5943;
+  --success-soft: rgba(44, 89, 67, 0.11);
+  --danger: #9e2a2b;
+  --danger-soft: rgba(158, 42, 43, 0.1);
+  --shadow-folio: 0 1px 0 rgba(24, 23, 21, 0.08), 0 4px 12px rgba(24, 23, 21, 0.04);
+  --shadow-sheet: 0 -8px 28px rgba(24, 23, 21, 0.14);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg-canvas: #0d1015;
-    --bg-surface: #151a22;
-    --bg-subtle: #1f2632;
-    --bg-dock: rgba(21, 26, 34, 0.92);
-    --text-primary: #f1f5f9;
-    --text-secondary: #94a3b8;
-    --text-muted: #7b8a9f;
-    --border-hairline: rgba(241, 245, 249, 0.11);
-    --accent: #3b82f6;
-    --accent-strong: #2563eb;
-    --accent-soft: rgba(59, 130, 246, 0.18);
-    --success: #10b981;
-    --success-soft: rgba(16, 185, 129, 0.16);
-    --danger: #f05252;
-    --danger-soft: rgba(240, 82, 82, 0.16);
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 22px rgba(0, 0, 0, 0.28);
-    --shadow-sheet: 0 -14px 44px rgba(0, 0, 0, 0.55);
+    --bg-canvas: #141311;
+    --bg-surface: #1c1a17;
+    --bg-subtle: #26231f;
+    --bg-dock: rgba(20, 19, 17, 0.95);
+    --text-primary: #efece6;
+    --text-secondary: #aba498;
+    --text-muted: #847d72;
+    --border-hairline: rgba(239, 236, 230, 0.13);
+    --border-strong: rgba(239, 236, 230, 0.26);
+    --accent: #c45b4b;
+    --accent-strong: #a94738;
+    --accent-soft: rgba(196, 91, 75, 0.16);
+    --ink-btn: #efece6;
+    --ink-btn-text: #141311;
+    --success: #619e7e;
+    --success-soft: rgba(97, 158, 126, 0.15);
+    --danger: #d46a6a;
+    --danger-soft: rgba(212, 106, 106, 0.15);
+    --shadow-folio: 0 1px 0 rgba(0, 0, 0, 0.45), 0 4px 14px rgba(0, 0, 0, 0.24);
+    --shadow-sheet: 0 -10px 34px rgba(0, 0, 0, 0.55);
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg-canvas: #0d1015;
-  --bg-surface: #151a22;
-  --bg-subtle: #1f2632;
-  --bg-dock: rgba(21, 26, 34, 0.92);
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #7b8a9f;
-  --border-hairline: rgba(241, 245, 249, 0.11);
-  --accent: #3b82f6;
-  --accent-strong: #2563eb;
-  --accent-soft: rgba(59, 130, 246, 0.18);
-  --success: #10b981;
-  --success-soft: rgba(16, 185, 129, 0.16);
-  --danger: #f05252;
-  --danger-soft: rgba(240, 82, 82, 0.16);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 22px rgba(0, 0, 0, 0.28);
-  --shadow-sheet: 0 -14px 44px rgba(0, 0, 0, 0.55);
+  --bg-canvas: #141311;
+  --bg-surface: #1c1a17;
+  --bg-subtle: #26231f;
+  --bg-dock: rgba(20, 19, 17, 0.95);
+  --text-primary: #efece6;
+  --text-secondary: #aba498;
+  --text-muted: #847d72;
+  --border-hairline: rgba(239, 236, 230, 0.13);
+  --border-strong: rgba(239, 236, 230, 0.26);
+  --accent: #c45b4b;
+  --accent-strong: #a94738;
+  --accent-soft: rgba(196, 91, 75, 0.16);
+  --ink-btn: #efece6;
+  --ink-btn-text: #141311;
+  --success: #619e7e;
+  --success-soft: rgba(97, 158, 126, 0.15);
+  --danger: #d46a6a;
+  --danger-soft: rgba(212, 106, 106, 0.15);
+  --shadow-folio: 0 1px 0 rgba(0, 0, 0, 0.45), 0 4px 14px rgba(0, 0, 0, 0.24);
+  --shadow-sheet: 0 -10px 34px rgba(0, 0, 0, 0.55);
 }
 
 :root[data-theme="light"] {
@@ -80,30 +90,39 @@ body,
   padding: 0;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Roboto, Arial,
+    sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
+.font-editorial {
+  font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, Cambria, serif;
+}
+
+.font-mono-index {
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Safe-area utilities for notched iPhones & gesture-bar Androids */
 .pt-safe {
-  padding-top: max(0.75rem, env(safe-area-inset-top));
+  padding-top: max(0.7rem, env(safe-area-inset-top));
 }
 
 .pb-safe {
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.7rem, env(safe-area-inset-bottom));
 }
 
 .pb-dock-clearance {
-  padding-bottom: calc(10.5rem + env(safe-area-inset-bottom));
+  padding-bottom: calc(11rem + env(safe-area-inset-bottom));
 }
 
-/* Surface helpers backed by semantic design tokens */
+/* Architectural matte folio surfaces */
 .surface-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-folio);
 }
 
 .surface-subtle {
@@ -112,18 +131,22 @@ body,
 
 .surface-dock {
   background-color: var(--bg-dock);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border-top: 1px solid var(--border-hairline);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-top: 1px solid var(--border-strong);
 }
 
 .surface-sheet {
   background-color: var(--bg-surface);
-  border-top: 1px solid var(--border-hairline);
+  border-top: 1px solid var(--border-strong);
   box-shadow: var(--shadow-sheet);
 }
 
-/* Range inputs sized for thumb precision */
+.editorial-rule {
+  border-color: var(--border-hairline);
+}
+
+/* Tactile mechanical range sliders */
 input[type="range"].touch-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -134,39 +157,37 @@ input[type="range"].touch-slider {
 }
 
 input[type="range"].touch-slider::-webkit-slider-runnable-track {
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--bg-subtle);
+  height: 3px;
+  border-radius: 1px;
+  background: var(--border-strong);
 }
 
 input[type="range"].touch-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 24px;
-  height: 24px;
-  border-radius: 9999px;
-  background: var(--accent);
-  border: 3px solid var(--bg-surface);
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.25);
-  margin-top: -9px;
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  background: var(--text-primary);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  margin-top: -8.5px;
 }
 
 input[type="range"].touch-slider::-moz-range-track {
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--bg-subtle);
+  height: 3px;
+  border-radius: 1px;
+  background: var(--border-strong);
 }
 
 input[type="range"].touch-slider::-moz-range-thumb {
-  width: 24px;
-  height: 24px;
-  border-radius: 9999px;
-  background: var(--accent);
-  border: 3px solid var(--bg-surface);
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.25);
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  background: var(--text-primary);
+  border: 2px solid var(--bg-surface);
 }
 
-/* Hide scrollbars on horizontal preset strip while preserving touch inertia */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -178,7 +199,7 @@ input[type="range"].touch-slider::-moz-range-thumb {
 @keyframes sheet-up {
   from {
     opacity: 0;
-    transform: translateY(24px);
+    transform: translateY(18px);
   }
   to {
     opacity: 1;
@@ -187,5 +208,5 @@ input[type="range"].touch-slider::-moz-range-thumb {
 }
 
 .animate-sheet-up {
-  animation: sheet-up 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sheet-up 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }

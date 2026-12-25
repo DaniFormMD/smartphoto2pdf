@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -9,7 +10,6 @@ import {
   Info,
   Lock,
   Share2,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { formatBytes } from '../lib/memoryGuard';
@@ -94,64 +94,66 @@ export function ExportReadySheet({ readyExport, onClose, onNotify }: ExportReady
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[90dvh] rounded-t-3xl flex flex-col overflow-hidden">
-        {/* Header */}
+      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[90dvh] rounded-t-xl flex flex-col overflow-hidden">
         <div
           className="px-4 pt-2.5 pb-3 border-b"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
           <div
-            className="w-10 h-1 rounded-full mx-auto mb-2.5"
-            style={{ backgroundColor: 'var(--border-hairline)' }}
+            className="w-10 h-1 mx-auto mb-2.5"
+            style={{ backgroundColor: 'var(--border-strong)' }}
             aria-hidden="true"
           />
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <CheckCircle2
-                  className="w-5 h-5 shrink-0"
+                  className="w-[18px] h-[18px] shrink-0"
                   style={{ color: 'var(--success)' }}
                 />
-                <h2 className="text-[17px] font-bold tracking-tight truncate">
+                <h2 className="font-editorial text-[19px] font-bold tracking-tight truncate">
                   PDF Pronto
                 </h2>
               </div>
               <p
-                className="text-[13px] font-medium mt-0.5 truncate"
+                className="font-mono-index text-[12px] mt-0.5 truncate"
                 style={{ color: 'var(--text-secondary)' }}
                 title={result.fileName}
               >
                 {result.fileName}
               </p>
-              <div className="flex items-center gap-1.5 mt-1.5 flex-wrap text-[11px] font-semibold">
+              <div className="flex items-center gap-1.5 mt-1.5 flex-wrap font-mono-index text-[10px] font-semibold">
                 <span
-                  className="px-2 py-0.5 rounded-md"
-                  style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+                  className="px-2 py-0.5 rounded-sm border"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-hairline)',
+                  }}
                 >
-                  {result.pageCount} {result.pageCount === 1 ? 'pagina' : 'pagine'}
+                  {result.pageCount} {result.pageCount === 1 ? 'PAGINA' : 'PAGINE'}
                 </span>
                 <span
-                  className="px-2 py-0.5 rounded-md tabular-nums"
+                  className="px-2 py-0.5 rounded-sm"
                   style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                 >
                   {formatBytes(result.sizeBytes)}
                 </span>
                 {result.ocrApplied && (
                   <span
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm"
                     style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)' }}
                   >
-                    <Sparkles className="w-3 h-3" />
+                    <BookOpen className="w-3 h-3" />
                     OCR
                   </span>
                 )}
                 {result.encrypted && (
                   <span
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm"
                     style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                   >
                     <Lock className="w-3 h-3" />
-                    Protetto
+                    PROTETTO
                   </span>
                 )}
               </div>
@@ -161,7 +163,7 @@ export function ExportReadySheet({ readyExport, onClose, onNotify }: ExportReady
               id="btn-export-sheet-close"
               type="button"
               onClick={onClose}
-              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center active:scale-95 cursor-pointer shrink-0"
+              className="min-w-[44px] min-h-[44px] rounded-md flex items-center justify-center cursor-pointer shrink-0"
               style={{ color: 'var(--text-secondary)' }}
               aria-label="Chiudi finestra PDF pronto"
             >
@@ -170,48 +172,52 @@ export function ExportReadySheet({ readyExport, onClose, onNotify }: ExportReady
           </div>
         </div>
 
-        {/* Body */}
         <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-safe space-y-3.5">
           {inIframe && (
             <div
               id="iframe-download-notice"
-              className="p-3 rounded-2xl text-[12px] flex items-start gap-2"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--text-primary)' }}
+              className="p-3 rounded-md border text-[12px] flex items-start gap-2"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-secondary)',
+              }}
             >
               <Info className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
               <span>
-                Sei nell&apos;anteprima incorporata (iframe): se il browser blocca i download
-                all&apos;interno del riquadro, apri l&apos;app in una nuova scheda del browser o
-                pubblicala su un URL HTTPS.
+                Anteprima incorporata (iframe): se il contenitore blocca i download, apri PDF MST
+                direttamente nel browser o su GitHub Pages.
               </span>
             </div>
           )}
 
           {result.ocrWarning && (
             <div
-              className="p-3 rounded-2xl text-[12px] flex items-start gap-2"
-              style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+              className="p-3 rounded-md border text-[12px] flex items-start gap-2"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--text-secondary)',
+              }}
             >
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
               <span>{result.ocrWarning}</span>
             </div>
           )}
 
-          {/* Direct User-Gesture Primary Actions */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <a
               id="btn-export-sheet-download"
               href={prepared.pdfUrl}
               download={result.fileName}
               onClick={() => onNotify('success', `Download avviato: ${result.fileName}`)}
-              className="min-h-[50px] px-4 rounded-2xl font-bold text-[15px] flex items-center justify-center gap-2 active:scale-[0.98] transition-transform no-underline"
+              className="min-h-[48px] px-4 rounded-md font-bold text-[14px] flex items-center justify-center gap-2 active:translate-y-[1px] transition-transform no-underline"
               style={{
                 backgroundColor: 'var(--accent)',
-                color: '#FFFFFF',
-                boxShadow: '0 6px 18px rgba(29, 92, 229, 0.25)',
+                color: '#FAF8F4',
               }}
             >
-              <Download className="w-5 h-5 shrink-0" />
+              <Download className="w-[18px] h-[18px] shrink-0" />
               Scarica PDF
             </a>
 
@@ -221,13 +227,14 @@ export function ExportReadySheet({ readyExport, onClose, onNotify }: ExportReady
                 type="button"
                 disabled={isSharing}
                 onClick={handleDirectShare}
-                className="min-h-[50px] px-4 rounded-2xl font-bold text-[15px] flex items-center justify-center gap-2 active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-60"
+                className="min-h-[48px] px-4 rounded-md font-bold text-[14px] border flex items-center justify-center gap-2 active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-60"
                 style={{
-                  backgroundColor: 'var(--bg-subtle)',
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-strong)',
                   color: 'var(--text-primary)',
                 }}
               >
-                <Share2 className="w-5 h-5 shrink-0" />
+                <Share2 className="w-[18px] h-[18px] shrink-0" />
                 Condividi (App / File)
               </button>
             ) : (
@@ -236,27 +243,31 @@ export function ExportReadySheet({ readyExport, onClose, onNotify }: ExportReady
                 href={prepared.pdfUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[50px] px-4 rounded-2xl font-bold text-[15px] flex items-center justify-center gap-2 active:scale-[0.98] transition-transform no-underline"
+                className="min-h-[48px] px-4 rounded-md font-bold text-[14px] border flex items-center justify-center gap-2 active:translate-y-[1px] transition-transform no-underline"
                 style={{
-                  backgroundColor: 'var(--bg-subtle)',
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-strong)',
                   color: 'var(--text-primary)',
                 }}
               >
-                <ExternalLink className="w-5 h-5 shrink-0" />
+                <ExternalLink className="w-[18px] h-[18px] shrink-0" />
                 Apri PDF in scheda
               </a>
             )}
           </div>
 
-          {/* Compatibility Fallbacks */}
           <div className="flex items-center gap-2 flex-wrap">
             {canSavePicker && (
               <button
                 id="btn-export-sheet-picker"
                 type="button"
                 onClick={handleSavePicker}
-                className="min-h-[44px] px-3.5 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer surface-subtle active:scale-95 transition-transform"
-                style={{ color: 'var(--text-primary)' }}
+                className="min-h-[44px] px-3 rounded-md text-[12px] font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--text-primary)',
+                }}
               >
                 <FolderDown className="w-4 h-4 shrink-0" />
                 Salva con nome...
@@ -269,8 +280,12 @@ export function ExportReadySheet({ readyExport, onClose, onNotify }: ExportReady
                 href={prepared.pdfUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[44px] px-3.5 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 no-underline surface-subtle"
-                style={{ color: 'var(--text-primary)' }}
+                className="min-h-[44px] px-3 rounded-md text-[12px] font-semibold border inline-flex items-center gap-1.5 no-underline"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--text-primary)',
+                }}
               >
                 <ExternalLink className="w-4 h-4 shrink-0" />
                 Apri in nuova scheda
@@ -282,8 +297,12 @@ export function ExportReadySheet({ readyExport, onClose, onNotify }: ExportReady
                 id="btn-export-sheet-dataurl"
                 type="button"
                 onClick={handleDataUrlFallback}
-                className="min-h-[44px] px-3.5 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer surface-subtle active:scale-95 transition-transform"
-                style={{ color: 'var(--text-primary)' }}
+                className="min-h-[44px] px-3 rounded-md text-[12px] font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--text-primary)',
+                }}
               >
                 <FileDown className="w-4 h-4 shrink-0" />
                 Download compatibilità
@@ -291,25 +310,28 @@ export function ExportReadySheet({ readyExport, onClose, onNotify }: ExportReady
             )}
           </div>
 
-          {/* Embedded Native PDF Viewer */}
           {!result.encrypted ? (
             <div className="space-y-1.5">
-              <p className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                Anteprima PDF generato:
+              <p className="font-mono-index text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                Anteprima PDF generato
               </p>
               <iframe
                 title={`Anteprima ${result.fileName}`}
                 src={prepared.pdfUrl}
-                className="w-full h-[38dvh] min-h-[240px] rounded-2xl border bg-white"
-                style={{ borderColor: 'var(--border-hairline)' }}
+                className="w-full h-[36dvh] min-h-[220px] rounded-md border bg-white"
+                style={{ borderColor: 'var(--border-strong)' }}
               />
             </div>
           ) : (
             <div
-              className="p-4 rounded-2xl text-[13px] flex items-center gap-2.5 surface-subtle"
-              style={{ color: 'var(--text-secondary)' }}
+              className="p-3.5 rounded-md border text-[13px] flex items-center gap-2.5"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--text-secondary)',
+              }}
             >
-              <Lock className="w-5 h-5 shrink-0" style={{ color: 'var(--accent)' }} />
+              <Lock className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
               <span>
                 Il PDF è cifrato con password: scaricalo o aprilo in una nuova scheda per inserire
                 la password di apertura.

@@ -1,4 +1,3 @@
-import { BookImage, Feather, ScanLine } from 'lucide-react';
 import { PRESETS, type PresetDefinition } from '../lib/presets';
 import type { PresetId } from '../types';
 
@@ -7,34 +6,37 @@ interface PresetStripProps {
   onSelectPreset: (preset: PresetDefinition) => void;
 }
 
-function PresetIcon({ id }: { id: PresetDefinition['id'] }) {
-  if (id === 'scan') return <ScanLine className="w-4 h-4 shrink-0" />;
-  if (id === 'album') return <BookImage className="w-4 h-4 shrink-0" />;
-  return <Feather className="w-4 h-4 shrink-0" />;
-}
-
 export function PresetStrip({ activePreset, onSelectPreset }: PresetStripProps) {
   return (
-    <section aria-label="Preset rapidi 1-Tap" className="w-full">
+    <section aria-label="Profili rapidi 1-Tap" className="w-full">
       <div className="flex items-center justify-between mb-2">
         <span
-          className="text-[12px] font-semibold uppercase tracking-wider"
+          className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em]"
           style={{ color: 'var(--text-muted)' }}
         >
-          Preset 1-Tap
+          Profili Rapidi
         </span>
         {activePreset === 'custom' && (
           <span
-            className="text-[11px] font-medium px-2 py-0.5 rounded-full"
-            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+            className="font-mono-index text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded-sm border"
+            style={{
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-secondary)',
+            }}
           >
-            Personalizzato
+            Custom
           </span>
         )}
       </div>
 
-      <div className="grid grid-cols-3 gap-2">
-        {PRESETS.map((preset) => {
+      <div
+        className="grid grid-cols-3 border rounded-md overflow-hidden"
+        style={{
+          borderColor: 'var(--border-strong)',
+          backgroundColor: 'var(--bg-surface)',
+        }}
+      >
+        {PRESETS.map((preset, idx) => {
           const isActive = activePreset === preset.id;
           return (
             <button
@@ -43,28 +45,31 @@ export function PresetStrip({ activePreset, onSelectPreset }: PresetStripProps) 
               type="button"
               onClick={() => onSelectPreset(preset)}
               aria-pressed={isActive}
-              className="min-h-[68px] p-2.5 rounded-2xl text-left flex flex-col justify-between gap-1 transition-all active:scale-[0.97] cursor-pointer"
+              className="min-h-[58px] px-2.5 py-2 text-left flex flex-col justify-between transition-colors cursor-pointer relative"
               style={{
-                backgroundColor: isActive ? 'var(--accent)' : 'var(--bg-surface)',
-                color: isActive ? '#FFFFFF' : 'var(--text-primary)',
-                border: `1px solid ${isActive ? 'var(--accent)' : 'var(--border-hairline)'}`,
-                boxShadow: isActive ? '0 4px 14px rgba(29, 92, 229, 0.25)' : 'var(--shadow-card)',
+                backgroundColor: isActive ? 'var(--ink-btn)' : 'transparent',
+                color: isActive ? 'var(--ink-btn-text)' : 'var(--text-primary)',
+                borderLeft: idx > 0 ? '1px solid var(--border-hairline)' : 'none',
               }}
             >
-              <div className="flex items-center justify-between gap-1">
-                <PresetIcon id={preset.id} />
+              {isActive && (
                 <span
-                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md leading-none truncate"
-                  style={{
-                    backgroundColor: isActive ? 'rgba(255,255,255,0.2)' : 'var(--bg-subtle)',
-                    color: isActive ? '#FFFFFF' : 'var(--text-secondary)',
-                  }}
-                >
-                  {preset.badge}
-                </span>
-              </div>
+                  className="absolute top-0 inset-x-0 h-[3px]"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                  aria-hidden="true"
+                />
+              )}
               <span className="text-[13px] font-semibold leading-tight truncate">
                 {preset.shortLabel}
+              </span>
+              <span
+                className="font-mono-index text-[10px] leading-none mt-1 truncate"
+                style={{
+                  color: isActive ? 'var(--bg-subtle)' : 'var(--text-muted)',
+                  opacity: isActive ? 0.85 : 1,
+                }}
+              >
+                {preset.badge}
               </span>
             </button>
           );

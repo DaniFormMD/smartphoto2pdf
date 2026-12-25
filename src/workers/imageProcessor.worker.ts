@@ -1,6 +1,12 @@
-import type { CropQuad, DocumentDetectionResult, VisualFilter } from '../types';
+import type {
+  CropQuad,
+  DocumentDetectionResult,
+  PhotoVisualProfile,
+  VisualFilter,
+} from '../types';
 import {
   applyVisualFilter,
+  computeVisualProfile,
   detectDocumentQuad,
   hexToRgbTuple,
   isFullFrameQuad,
@@ -20,6 +26,11 @@ export type WorkerRequest =
       blob: Blob;
       maxLongEdge: number;
       thumbnailMaxEdge: number;
+    }
+  | {
+      id: number;
+      type: 'render-editor-preview';
+      blob: Blob;
       editorMaxEdge: number;
     }
   | {
@@ -51,8 +62,14 @@ export type WorkerResponse =
       width: number;
       height: number;
       thumbnailBlob: Blob;
-      workingBlob: Blob;
       detection: DocumentDetectionResult;
+      visualProfile: PhotoVisualProfile;
+    }
+  | {
+      id: number;
+      ok: true;
+      type: 'render-editor-preview';
+      workingBlob: Blob;
     }
   | {
       id: number;
@@ -89,7 +106,6 @@ async function decodeToOffscreenRgba(
   let canvas: OffscreenCanvas | null = null;
 
   try {
-    // imageOrientation: 'from-image' respects EXIF orientation automatically in modern browsers
     bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
     const originalWidth = bitmap.width;
     const originalHeight = bitmap.height;
@@ -173,12 +189,15 @@ async function handlePrepareImport(
     const originalHeight = bitmap.height;
     const safeWorking = computeSafeDimensions(originalWidth, originalHeight, req.maxLongEdge);
 
-    const [thumbnailBlob, workingBlob] = await Promise.all([
-      encodeBitmapScaledBlob(bitmap, req.thumbnailMaxEdge, 'image/jpeg', 0.78),
-      encodeBitmapScaledBlob(bitmap, req.editorMaxEdge, 'image/jpeg', 0.85),
-    ]);
+    // Only build lightweight thumbnail at import time so hundreds of photos stay well within mobile RAM
+    const thumbnailBlob = await encodeBitmapScaledBlob(
+      bitmap,
+      req.thumbnailMaxEdge,
+      'image/jpeg',
+      0.74,
+    );
 
-    // Detect document corners on a compact 240px bitmap for speed + tiny RAM footprint
+    // Run both document corner detection and visual context fingerprinting on one compact 240px surface
     const detectDims = computeSafeDimensions(originalWidth, originalHeight, 240);
     detectCanvas = new OffscreenCanvas(detectDims.width, detectDims.height);
     const dCtx = detectCanvas.getContext('2d', { willReadFrequently: true });
@@ -187,7 +206,13 @@ async function handlePrepareImport(
     dCtx.fillRect(0, 0, detectDims.width, detectDims.height);
     dCtx.drawImage(bitmap, 0, 0, detectDims.width, detectDims.height);
     const detectData = dCtx.getImageData(0, 0, detectDims.width, detectDims.height);
+
     const detection = detectDocumentQuad(detectData.data, detectDims.width, detectDims.height);
+    const visualProfile = computeVisualProfile(
+      detectData.data,
+      detectDims.width,
+      detectDims.height,
+    );
 
     return {
       id: req.id,
@@ -198,12 +223,35 @@ async function handlePrepareImport(
       width: safeWorking.width,
       height: safeWorking.height,
       thumbnailBlob,
-      workingBlob,
       detection,
+      visualProfile,
     };
   } finally {
     releaseImageBitmap(bitmap);
     releaseCanvas(detectCanvas);
+  }
+}
+
+async function handleRenderEditorPreview(
+  req: Extract<WorkerRequest, { type: 'render-editor-preview' }>,
+): Promise<Extract<WorkerResponse, { type: 'render-editor-preview' }>> {
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(req.blob, { imageOrientation: 'from-image' });
+    const workingBlob = await encodeBitmapScaledBlob(
+      bitmap,
+      req.editorMaxEdge,
+      'image/jpeg',
+      0.86,
+    );
+    return {
+      id: req.id,
+      ok: true,
+      type: 'render-editor-preview',
+      workingBlob,
+    };
+  } finally {
+    releaseImageBitmap(bitmap);
   }
 }
 
@@ -257,6 +305,11 @@ workerScope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   try {
     if (req.type === 'prepare-import') {
       const res = await handlePrepareImport(req);
+      workerScope.postMessage(res);
+      return;
+    }
+    if (req.type === 'render-editor-preview') {
+      const res = await handleRenderEditorPreview(req);
       workerScope.postMessage(res);
       return;
     }

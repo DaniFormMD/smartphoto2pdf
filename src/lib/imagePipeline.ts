@@ -3,10 +3,12 @@ import {
   type CropQuad,
   type DocumentDetectionResult,
   type PhotoItem,
+  type PhotoVisualProfile,
   type VisualFilter,
 } from '../types';
 import {
   applyVisualFilter,
+  computeVisualProfile,
   detectDocumentQuad,
   hexToRgbTuple,
   isFullFrameQuad,
@@ -23,12 +25,14 @@ import {
   releaseImageBitmap,
   revokeTrackedObjectUrl,
   THUMBNAIL_MAX_LONG_EDGE,
+  yieldToMainThread,
 } from './memoryGuard';
 import type { WorkerRequest, WorkerResponse } from '../workers/imageProcessor.worker';
 
 export interface ExifMetadata {
   dateFormatted: string | null;
   dateIso: string | null;
+  timestampMs: number | null;
   orientation: number;
 }
 
@@ -112,9 +116,14 @@ export function formatExifDate(date: Date): string {
 }
 
 /**
- * Extract EXIF capture date and orientation from an image Blob via exifr.
+ * Extract EXIF capture date, Unix timestamp, and orientation via lazy-loaded exifr.
  */
 export async function readExifMetadata(file: Blob): Promise<ExifMetadata> {
+  const fallbackModified =
+    file instanceof File && Number.isFinite(file.lastModified) && file.lastModified > 0
+      ? file.lastModified
+      : null;
+
   try {
     const exifrMod = await import('exifr');
     const exifr = exifrMod.default;
@@ -146,16 +155,21 @@ export async function readExifMetadata(file: Blob): Promise<ExifMetadata> {
     return {
       dateFormatted: dateObj ? formatExifDate(dateObj) : null,
       dateIso: dateObj ? dateObj.toISOString() : null,
+      timestampMs: dateObj ? dateObj.getTime() : fallbackModified,
       orientation,
     };
   } catch {
-    return { dateFormatted: null, dateIso: null, orientation: 1 };
+    return {
+      dateFormatted: null,
+      dateIso: null,
+      timestampMs: fallbackModified,
+      orientation: 1,
+    };
   }
 }
 
 /**
- * Pure RGBA resizing via area/bilinear downscaling (used in headless/Node tests
- * and fallback paths without OffscreenCanvas).
+ * Pure RGBA resizing via bilinear downscaling.
  */
 export function resizeRgba(
   rgba: Uint8ClampedArray,
@@ -214,11 +228,7 @@ export function resizeRgba(
 }
 
 /**
- * Pure deterministic RGBA image processing pipeline:
- * 1) RAM-safe downscaling (maxLongEdge)
- * 2) Perspective warp crop (if enabled)
- * 3) 90-degree rotation
- * 4) Visual profile filter + alpha compositing
+ * Pure deterministic RGBA image processing pipeline.
  */
 export function processRgbaPipeline(
   rgba: Uint8ClampedArray,
@@ -314,6 +324,7 @@ class ImageWorkerClient {
   async send<T extends WorkerResponse>(
     payload:
       | Omit<Extract<WorkerRequest, { type: 'prepare-import' }>, 'id'>
+      | Omit<Extract<WorkerRequest, { type: 'render-editor-preview' }>, 'id'>
       | Omit<Extract<WorkerRequest, { type: 'detect-document' }>, 'id'>
       | Omit<Extract<WorkerRequest, { type: 'render-processed' }>, 'id'>,
   ): Promise<T | null> {
@@ -329,7 +340,7 @@ class ImageWorkerClient {
           this.pending.delete(id);
           reject(new Error('Image Web Worker timeout'));
         }
-      }, 20_000);
+      }, 25_000);
 
       this.pending.set(id, {
         resolve: (res) => {
@@ -361,7 +372,7 @@ export function disposeImageWorker(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Main-thread fallback helpers (for browsers without OffscreenCanvas in Worker)
+// Main-thread fallback helpers
 // ---------------------------------------------------------------------------
 
 async function loadImageElement(blob: Blob): Promise<HTMLImageElement> {
@@ -457,8 +468,8 @@ async function fallbackPrepareImport(
   width: number;
   height: number;
   thumbnailBlob: Blob;
-  workingBlob: Blob;
   detection: DocumentDetectionResult;
+  visualProfile: PhotoVisualProfile;
 }> {
   let bitmap: ImageBitmap | null = null;
   let source: CanvasImageSource;
@@ -466,7 +477,6 @@ async function fallbackPrepareImport(
   let srcH: number;
 
   const thumbCanvas = document.createElement('canvas');
-  const workCanvas = document.createElement('canvas');
   const detectCanvas = document.createElement('canvas');
 
   try {
@@ -484,7 +494,6 @@ async function fallbackPrepareImport(
 
     const safeWorking = computeSafeDimensions(srcW, srcH, maxLongEdge);
     const thumbDims = computeSafeDimensions(srcW, srcH, THUMBNAIL_MAX_LONG_EDGE);
-    const editorDims = computeSafeDimensions(srcW, srcH, EDITOR_PREVIEW_MAX_LONG_EDGE);
     const detectDims = computeSafeDimensions(srcW, srcH, 240);
 
     thumbCanvas.width = thumbDims.width;
@@ -494,16 +503,7 @@ async function fallbackPrepareImport(
     tCtx.fillStyle = '#FFFFFF';
     tCtx.fillRect(0, 0, thumbDims.width, thumbDims.height);
     tCtx.drawImage(source, 0, 0, thumbDims.width, thumbDims.height);
-    const thumbnailBlob = await canvasToBlob(thumbCanvas, 'image/jpeg', 0.78);
-
-    workCanvas.width = editorDims.width;
-    workCanvas.height = editorDims.height;
-    const wCtx = workCanvas.getContext('2d');
-    if (!wCtx) throw new Error('Canvas 2D non disponibile');
-    wCtx.fillStyle = '#FFFFFF';
-    wCtx.fillRect(0, 0, editorDims.width, editorDims.height);
-    wCtx.drawImage(source, 0, 0, editorDims.width, editorDims.height);
-    const workingBlob = await canvasToBlob(workCanvas, 'image/jpeg', 0.85);
+    const thumbnailBlob = await canvasToBlob(thumbCanvas, 'image/jpeg', 0.74);
 
     detectCanvas.width = detectDims.width;
     detectCanvas.height = detectDims.height;
@@ -513,7 +513,9 @@ async function fallbackPrepareImport(
     dCtx.fillRect(0, 0, detectDims.width, detectDims.height);
     dCtx.drawImage(source, 0, 0, detectDims.width, detectDims.height);
     const dData = dCtx.getImageData(0, 0, detectDims.width, detectDims.height);
+
     const detection = detectDocumentQuad(dData.data, detectDims.width, detectDims.height);
+    const visualProfile = computeVisualProfile(dData.data, detectDims.width, detectDims.height);
 
     return {
       originalWidth: srcW,
@@ -521,13 +523,12 @@ async function fallbackPrepareImport(
       width: safeWorking.width,
       height: safeWorking.height,
       thumbnailBlob,
-      workingBlob,
       detection,
+      visualProfile,
     };
   } finally {
     releaseImageBitmap(bitmap);
     releaseCanvas(thumbCanvas);
-    releaseCanvas(workCanvas);
     releaseCanvas(detectCanvas);
   }
 }
@@ -544,11 +545,9 @@ function generatePhotoId(): string {
 }
 
 /**
- * Full on-device photo import pipeline:
- * 1) Read EXIF date/orientation
- * 2) Decode HEIC/HEIF if needed
- * 3) Offload RAM-safe thumbnail, editor preview, and auto-crop corner detection to Web Worker
- * 4) Return lightweight PhotoItem with tracked ObjectURLs
+ * Full on-device photo import pipeline designed for high-volume mobile batches:
+ * only creates a tiny thumbnail URL (~15 KB) at import time; editor previews
+ * are generated lazily via `createEditorWorkingUrl` on demand.
  */
 export async function importPhotoFile(
   file: File | Blob,
@@ -572,8 +571,8 @@ export async function importPhotoFile(
         width: number;
         height: number;
         thumbnailBlob: Blob;
-        workingBlob: Blob;
         detection: DocumentDetectionResult;
+        visualProfile: PhotoVisualProfile;
       }
     | undefined;
 
@@ -585,7 +584,6 @@ export async function importPhotoFile(
       blob: decodedBlob,
       maxLongEdge,
       thumbnailMaxEdge: THUMBNAIL_MAX_LONG_EDGE,
-      editorMaxEdge: EDITOR_PREVIEW_MAX_LONG_EDGE,
     });
     if (workerRes && workerRes.ok) {
       prepared = workerRes;
@@ -599,7 +597,6 @@ export async function importPhotoFile(
   }
 
   const thumbnailUrl = createTrackedObjectUrl(prepared.thumbnailBlob);
-  const workingUrl = createTrackedObjectUrl(prepared.workingBlob);
 
   const hasDetectedDocument =
     !prepared.detection.isFullFrame && prepared.detection.confidence >= 0.45;
@@ -616,7 +613,7 @@ export async function importPhotoFile(
     height: prepared.height,
     sizeBytes: decodedBlob.size,
     thumbnailUrl,
-    workingUrl,
+    workingUrl: null,
     rotation: 0,
     cropEnabled: shouldEnableCrop,
     cropQuad: hasDetectedDocument ? prepared.detection.quad : { ...FULL_FRAME_QUAD },
@@ -624,8 +621,117 @@ export async function importPhotoFile(
     detectedConfidence: prepared.detection.confidence,
     filter: options.defaultFilter ?? 'original',
     exifDate: exif.dateFormatted,
+    exifTimestampMs: exif.timestampMs,
+    visualProfile: prepared.visualProfile,
+    detectedPageNumber: null,
+    detectedChapterTitle: null,
     ocrResult: null,
   };
+}
+
+/**
+ * Chunked batch import queue for high-volume photo sets (dozens to hundreds of photos).
+ * Streams imported batches to `onChunkReady` while yielding to the main thread so
+ * scrolling and UI feedback stay fluid on smartphones.
+ */
+export async function importPhotoBatch(
+  files: readonly File[],
+  options: {
+    maxLongEdge: number;
+    defaultFilter: VisualFilter;
+    autoEnableCrop: boolean;
+    onProgress?: (done: number, total: number, currentName: string) => void;
+    onChunkReady?: (items: PhotoItem[]) => void;
+  },
+): Promise<{ importedCount: number; failedCount: number }> {
+  const CHUNK_SIZE = 4;
+  let importedCount = 0;
+  let failedCount = 0;
+  let completed = 0;
+
+  for (let start = 0; start < files.length; start += CHUNK_SIZE) {
+    const slice = files.slice(start, start + CHUNK_SIZE);
+    const chunkItems: PhotoItem[] = [];
+
+    for (const file of slice) {
+      options.onProgress?.(completed + 1, files.length, file.name);
+      try {
+        const item = await importPhotoFile(file, {
+          fileName: file.name,
+          maxLongEdge: options.maxLongEdge,
+          defaultFilter: options.defaultFilter,
+          autoEnableCrop: options.autoEnableCrop,
+        });
+        chunkItems.push(item);
+        importedCount++;
+      } catch {
+        failedCount++;
+      }
+      completed++;
+    }
+
+    if (chunkItems.length > 0) {
+      options.onChunkReady?.(chunkItems);
+    }
+
+    // Yield between chunks so mobile Safari/Chrome can paint & reclaim transient buffers
+    await yieldToMainThread();
+  }
+
+  return { importedCount, failedCount };
+}
+
+/**
+ * Lazily generate a high-clarity preview ObjectURL ONLY when opening CropEditorModal.
+ * Caller MUST revoke via `revokeTrackedObjectUrl` on editor close.
+ */
+export async function createEditorWorkingUrl(photo: PhotoItem): Promise<string> {
+  try {
+    const res = await workerClient.send<
+      Extract<WorkerResponse, { type: 'render-editor-preview' }>
+    >({
+      type: 'render-editor-preview',
+      blob: photo.blob,
+      editorMaxEdge: EDITOR_PREVIEW_MAX_LONG_EDGE,
+    });
+    if (res && res.ok) {
+      return createTrackedObjectUrl(res.workingBlob);
+    }
+  } catch {
+    // Fallback below
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  const canvas = document.createElement('canvas');
+  try {
+    let srcW: number;
+    let srcH: number;
+    let source: CanvasImageSource;
+    if (typeof createImageBitmap === 'function') {
+      bitmap = await createImageBitmap(photo.blob, { imageOrientation: 'from-image' });
+      srcW = bitmap.width;
+      srcH = bitmap.height;
+      source = bitmap;
+    } else {
+      const img = await loadImageElement(photo.blob);
+      srcW = img.naturalWidth;
+      srcH = img.naturalHeight;
+      source = img;
+    }
+    const dims = computeSafeDimensions(srcW, srcH, EDITOR_PREVIEW_MAX_LONG_EDGE);
+    canvas.width = dims.width;
+    canvas.height = dims.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D non disponibile');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, dims.width, dims.height);
+    ctx.drawImage(source, 0, 0, dims.width, dims.height);
+    const blob = await canvasToBlob(canvas, 'image/jpeg', 0.86);
+    return createTrackedObjectUrl(blob);
+  } finally {
+    releaseImageBitmap(bitmap);
+    releaseCanvas(canvas);
+  }
 }
 
 /**
@@ -745,8 +851,18 @@ export function getEffectivePhotoDimensions(photo: PhotoItem): { width: number; 
     const tr = { x: photo.cropQuad.topRight.x * w, y: photo.cropQuad.topRight.y * h };
     const br = { x: photo.cropQuad.bottomRight.x * w, y: photo.cropQuad.bottomRight.y * h };
     const bl = { x: photo.cropQuad.bottomLeft.x * w, y: photo.cropQuad.bottomLeft.y * h };
-    w = Math.max(16, Math.round(Math.max(Math.hypot(tr.x - tl.x, tr.y - tl.y), Math.hypot(br.x - bl.x, br.y - bl.y))));
-    h = Math.max(16, Math.round(Math.max(Math.hypot(bl.x - tl.x, bl.y - tl.y), Math.hypot(br.x - tr.x, br.y - tr.y))));
+    w = Math.max(
+      16,
+      Math.round(
+        Math.max(Math.hypot(tr.x - tl.x, tr.y - tl.y), Math.hypot(br.x - bl.x, br.y - bl.y)),
+      ),
+    );
+    h = Math.max(
+      16,
+      Math.round(
+        Math.max(Math.hypot(bl.x - tl.x, bl.y - tl.y), Math.hypot(br.x - tr.x, br.y - tr.y)),
+      ),
+    );
   }
 
   if (photo.rotation === 90 || photo.rotation === 270) {

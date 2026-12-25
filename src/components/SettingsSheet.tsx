@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   Eye,
   EyeOff,
   FileText,
   Lock,
   Sliders,
-  Sparkles,
   Type,
   X,
 } from 'lucide-react';
@@ -52,22 +52,27 @@ const GRID_OPTIONS: ReadonlyArray<{ value: PhotosPerPage; label: string }> = [
 
 const BG_SWATCHES: ReadonlyArray<{ hex: string; label: string }> = [
   { hex: '#FFFFFF', label: 'Bianco' },
-  { hex: '#FAF9F6', label: 'Avorio' },
-  { hex: '#F1F5F9', label: 'Grigio' },
-  { hex: '#18181B', label: 'Scuro' },
+  { hex: '#FAF8F4', label: 'Avorio' },
+  { hex: '#ECEAE4', label: 'Pietra' },
+  { hex: '#181715', label: 'Carbone' },
 ];
 
 const BUDGET_OPTIONS: ReadonlyArray<{ value: number | null; label: string }> = [
-  { value: null, label: 'Libero' },
+  { value: null, label: 'Libero (1 GB)' },
   { value: 2, label: '2 MB' },
   { value: 5, label: '5 MB' },
   { value: 10, label: '10 MB' },
+  { value: 50, label: '50 MB' },
+  { value: 250, label: '250 MB' },
+  { value: 1024, label: '1 GB' },
 ];
 
 const MAX_EDGE_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: 1400, label: '1400 px' },
   { value: 1800, label: '1800 px' },
   { value: 2400, label: '2400 px' },
+  { value: 3200, label: '3200 px' },
+  { value: 4096, label: '4096 px' },
 ];
 
 const OCR_LANG_OPTIONS: ReadonlyArray<{ id: OcrLanguage; label: string }> = [
@@ -127,21 +132,22 @@ export function SettingsSheet({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[86dvh] rounded-t-3xl flex flex-col overflow-hidden">
-        {/* Sheet Drag Indicator & Header */}
+      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[86dvh] rounded-t-xl flex flex-col overflow-hidden">
         <div className="px-4 pt-2.5 pb-2 border-b" style={{ borderColor: 'var(--border-hairline)' }}>
           <div
-            className="w-10 h-1 rounded-full mx-auto mb-2.5"
-            style={{ backgroundColor: 'var(--border-hairline)' }}
+            className="w-10 h-1 mx-auto mb-2.5"
+            style={{ backgroundColor: 'var(--border-strong)' }}
             aria-hidden="true"
           />
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[17px] font-bold tracking-tight">Personalizza PDF</h2>
+            <h2 className="font-editorial text-[19px] font-bold tracking-tight">
+              Impostazioni Documento
+            </h2>
             <button
               id="btn-settings-close"
               type="button"
               onClick={onClose}
-              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center active:scale-95 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] rounded-md flex items-center justify-center cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
               aria-label="Chiudi impostazioni"
             >
@@ -149,15 +155,17 @@ export function SettingsSheet({
             </button>
           </div>
 
-          {/* 3 Accessible Tab Buttons */}
-          <div className="grid grid-cols-3 gap-1.5 mt-2">
+          <div
+            className="grid grid-cols-3 border rounded-md overflow-hidden mt-2"
+            style={{ borderColor: 'var(--border-strong)' }}
+          >
             {(
               [
                 { id: 'layout', label: 'Pagina', icon: FileText },
-                { id: 'quality', label: 'Qualità & OCR', icon: Sliders },
+                { id: 'quality', label: 'Portata & OCR', icon: Sliders },
                 { id: 'branding', label: 'Testo & Pass', icon: Type },
               ] as const
-            ).map((item) => {
+            ).map((item, idx) => {
               const Icon = item.icon;
               const active = tab === item.id;
               return (
@@ -166,13 +174,14 @@ export function SettingsSheet({
                   id={`btn-settings-tab-${item.id}`}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className="min-h-[44px] px-2 rounded-xl text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  className="min-h-[44px] px-2 text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   style={{
-                    backgroundColor: active ? 'var(--accent)' : 'var(--bg-subtle)',
-                    color: active ? '#FFFFFF' : 'var(--text-secondary)',
+                    backgroundColor: active ? 'var(--ink-btn)' : 'var(--bg-canvas)',
+                    color: active ? 'var(--ink-btn-text)' : 'var(--text-secondary)',
+                    borderLeft: idx > 0 ? '1px solid var(--border-hairline)' : 'none',
                   }}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{item.label}</span>
                 </button>
               );
@@ -180,14 +189,14 @@ export function SettingsSheet({
           </div>
         </div>
 
-        {/* Scrollable Sheet Body */}
         <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 pb-safe space-y-5">
           {tab === 'layout' && (
             <>
-              {/* Page Format */}
               <div>
-                <p className="text-[13px] font-semibold mb-2">Formato pagina</p>
-                <div className="grid grid-cols-4 gap-2">
+                <p className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em] mb-2" style={{ color: 'var(--text-muted)' }}>
+                  Formato pagina
+                </p>
+                <div className="grid grid-cols-4 gap-1.5">
                   {FORMAT_OPTIONS.map((opt) => {
                     const active = config.format === opt.id;
                     return (
@@ -196,10 +205,11 @@ export function SettingsSheet({
                         id={`btn-format-${opt.id}`}
                         type="button"
                         onClick={() => update({ format: opt.id })}
-                        className="min-h-[44px] rounded-xl text-[13px] font-semibold cursor-pointer active:scale-95 transition-transform"
+                        className="min-h-[44px] rounded-md text-[13px] font-semibold border cursor-pointer"
                         style={{
-                          backgroundColor: active ? 'var(--accent)' : 'var(--bg-subtle)',
-                          color: active ? '#FFFFFF' : 'var(--text-primary)',
+                          backgroundColor: active ? 'var(--ink-btn)' : 'var(--bg-canvas)',
+                          color: active ? 'var(--ink-btn-text)' : 'var(--text-primary)',
+                          borderColor: active ? 'var(--ink-btn)' : 'var(--border-hairline)',
                         }}
                       >
                         {opt.label}
@@ -209,10 +219,11 @@ export function SettingsSheet({
                 </div>
               </div>
 
-              {/* Orientation */}
               <div>
-                <p className="text-[13px] font-semibold mb-2">Orientamento pagina</p>
-                <div className="grid grid-cols-3 gap-2">
+                <p className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em] mb-2" style={{ color: 'var(--text-muted)' }}>
+                  Orientamento
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
                   {ORIENTATION_OPTIONS.map((opt) => {
                     const active = config.orientation === opt.id;
                     return (
@@ -221,10 +232,11 @@ export function SettingsSheet({
                         id={`btn-orientation-${opt.id}`}
                         type="button"
                         onClick={() => update({ orientation: opt.id })}
-                        className="min-h-[44px] rounded-xl text-[13px] font-semibold cursor-pointer active:scale-95 transition-transform"
+                        className="min-h-[44px] rounded-md text-[13px] font-semibold border cursor-pointer"
                         style={{
-                          backgroundColor: active ? 'var(--accent)' : 'var(--bg-subtle)',
-                          color: active ? '#FFFFFF' : 'var(--text-primary)',
+                          backgroundColor: active ? 'var(--ink-btn)' : 'var(--bg-canvas)',
+                          color: active ? 'var(--ink-btn-text)' : 'var(--text-primary)',
+                          borderColor: active ? 'var(--ink-btn)' : 'var(--border-hairline)',
                         }}
                       >
                         {opt.label}
@@ -232,15 +244,13 @@ export function SettingsSheet({
                     );
                   })}
                 </div>
-                <p className="text-[12px] mt-1.5" style={{ color: 'var(--text-muted)' }}>
-                  &quot;Auto&quot; adatta ogni pagina in verticale o orizzontale in base alla foto.
-                </p>
               </div>
 
-              {/* Photos Per Page Grid */}
               <div>
-                <p className="text-[13px] font-semibold mb-2">Griglia foto per pagina</p>
-                <div className="grid grid-cols-3 gap-2">
+                <p className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em] mb-2" style={{ color: 'var(--text-muted)' }}>
+                  Griglia foto per pagina
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
                   {GRID_OPTIONS.map((opt) => {
                     const disabled = config.format === 'fit' && opt.value !== 1;
                     const active =
@@ -252,10 +262,11 @@ export function SettingsSheet({
                         type="button"
                         disabled={disabled}
                         onClick={() => update({ photosPerPage: opt.value })}
-                        className="min-h-[44px] rounded-xl text-[13px] font-semibold cursor-pointer active:scale-95 transition-transform disabled:opacity-40"
+                        className="min-h-[44px] rounded-md text-[13px] font-semibold border cursor-pointer disabled:opacity-40"
                         style={{
-                          backgroundColor: active ? 'var(--accent)' : 'var(--bg-subtle)',
-                          color: active ? '#FFFFFF' : 'var(--text-primary)',
+                          backgroundColor: active ? 'var(--ink-btn)' : 'var(--bg-canvas)',
+                          color: active ? 'var(--ink-btn-text)' : 'var(--text-primary)',
+                          borderColor: active ? 'var(--ink-btn)' : 'var(--border-hairline)',
                         }}
                       >
                         {opt.label}
@@ -265,13 +276,12 @@ export function SettingsSheet({
                 </div>
               </div>
 
-              {/* Margins 0-30 mm */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label htmlFor="slider-margin-mm" className="text-[13px] font-semibold">
                     Margini pagina
                   </label>
-                  <span className="text-[13px] font-bold tabular-nums">{config.marginMm} mm</span>
+                  <span className="font-mono-index text-[13px] font-bold">{config.marginMm} mm</span>
                 </div>
                 <input
                   id="slider-margin-mm"
@@ -285,10 +295,11 @@ export function SettingsSheet({
                 />
               </div>
 
-              {/* Background Color */}
               <div>
-                <p className="text-[13px] font-semibold mb-2">Colore sfondo pagina</p>
-                <div className="flex items-center gap-2 flex-wrap">
+                <p className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em] mb-2" style={{ color: 'var(--text-muted)' }}>
+                  Carta / Sfondo pagina
+                </p>
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {BG_SWATCHES.map((swatch) => {
                     const active =
                       config.backgroundColor.toUpperCase() === swatch.hex.toUpperCase();
@@ -297,40 +308,49 @@ export function SettingsSheet({
                         key={swatch.hex}
                         type="button"
                         onClick={() => update({ backgroundColor: swatch.hex })}
-                        className="min-h-[44px] px-3 rounded-xl inline-flex items-center gap-2 text-[13px] font-medium cursor-pointer"
+                        className="min-h-[44px] px-3 rounded-md inline-flex items-center gap-2 text-[12px] font-semibold border cursor-pointer"
                         style={{
-                          backgroundColor: 'var(--bg-subtle)',
-                          outline: active ? '2px solid var(--accent)' : 'none',
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
                         }}
                       >
                         <span
-                          className="w-5 h-5 rounded-full border border-black/20"
+                          className="w-4 h-4 rounded-sm border border-black/25"
                           style={{ backgroundColor: swatch.hex }}
                         />
                         {swatch.label}
                       </button>
                     );
                   })}
-                  <label className="min-h-[44px] px-3 rounded-xl surface-subtle inline-flex items-center gap-2 text-[13px] font-medium cursor-pointer">
+                  <label
+                    className="min-h-[44px] px-3 rounded-md inline-flex items-center gap-2 text-[12px] font-semibold border cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-hairline)',
+                    }}
+                  >
                     <input
                       id="input-bg-color"
                       type="color"
                       value={config.backgroundColor}
                       onChange={(e) => update({ backgroundColor: e.target.value })}
-                      className="w-6 h-6 rounded border-0 bg-transparent cursor-pointer"
+                      className="w-5 h-5 rounded-sm border-0 bg-transparent cursor-pointer"
                     />
                     Altro
                   </label>
                 </div>
               </div>
 
-              {/* EXIF Caption Toggle */}
               <label
-                className="min-h-[48px] px-3.5 py-2.5 rounded-2xl surface-subtle flex items-center justify-between gap-3 cursor-pointer"
+                className="min-h-[48px] px-3.5 py-2.5 rounded-md border flex items-center justify-between gap-3 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                }}
                 htmlFor="toggle-exif-caption"
               >
                 <div>
-                  <p className="text-[14px] font-semibold">Mostra data scatto EXIF</p>
+                  <p className="text-[13px] font-semibold">Didascalia data scatto EXIF</p>
                   <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                     Stampa data e ora sotto ogni foto quando presente
                   </p>
@@ -340,7 +360,7 @@ export function SettingsSheet({
                   type="checkbox"
                   checked={config.showExifCaption}
                   onChange={(e) => update({ showExifCaption: e.target.checked })}
-                  className="w-5 h-5 accent-blue-600 cursor-pointer shrink-0"
+                  className="w-5 h-5 accent-[#9A3224] cursor-pointer shrink-0"
                 />
               </label>
             </>
@@ -348,19 +368,22 @@ export function SettingsSheet({
 
           {tab === 'quality' && (
             <>
-              {/* Apply Visual Profile to All Photos */}
               <div>
-                <p className="text-[13px] font-semibold mb-2">
-                  Applica profilo visivo a tutte le foto
+                <p className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em] mb-2" style={{ color: 'var(--text-muted)' }}>
+                  Applica profilo stampa a tutte le foto
                 </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {GLOBAL_FILTERS.map((f) => (
                     <button
                       key={f.id}
                       id={`btn-global-filter-${f.id}`}
                       type="button"
                       onClick={() => onApplyFilterToAll(f.id)}
-                      className="min-h-[44px] px-2.5 rounded-xl text-[13px] font-semibold surface-subtle active:scale-95 transition-transform cursor-pointer"
+                      className="min-h-[44px] px-2.5 rounded-md text-[12px] font-semibold border cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                      }}
                     >
                       {f.label}
                     </button>
@@ -368,13 +391,12 @@ export function SettingsSheet({
                 </div>
               </div>
 
-              {/* Quality Slider */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label htmlFor="slider-quality" className="text-[13px] font-semibold">
                     Qualità compressione JPEG
                   </label>
-                  <span className="text-[13px] font-bold tabular-nums">
+                  <span className="font-mono-index text-[13px] font-bold">
                     {Math.round(config.quality * 100)}%
                   </span>
                 </div>
@@ -390,12 +412,11 @@ export function SettingsSheet({
                 />
               </div>
 
-              {/* Mobile RAM Max Long Edge */}
               <div>
-                <p className="text-[13px] font-semibold mb-2">
-                  Lato lungo massimo (Protezione RAM Mobile)
+                <p className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em] mb-2" style={{ color: 'var(--text-muted)' }}>
+                  Risoluzione lato lungo (Alta portata fino a 4K)
                 </p>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                   {MAX_EDGE_OPTIONS.map((opt) => {
                     const active = config.maxLongEdge === opt.value;
                     return (
@@ -403,10 +424,11 @@ export function SettingsSheet({
                         key={opt.value}
                         type="button"
                         onClick={() => update({ maxLongEdge: opt.value })}
-                        className="min-h-[44px] rounded-xl text-[13px] font-semibold cursor-pointer active:scale-95 transition-transform"
+                        className="min-h-[44px] rounded-md font-mono-index text-[12px] font-semibold border cursor-pointer"
                         style={{
-                          backgroundColor: active ? 'var(--accent)' : 'var(--bg-subtle)',
-                          color: active ? '#FFFFFF' : 'var(--text-primary)',
+                          backgroundColor: active ? 'var(--ink-btn)' : 'var(--bg-canvas)',
+                          color: active ? 'var(--ink-btn-text)' : 'var(--text-primary)',
+                          borderColor: active ? 'var(--ink-btn)' : 'var(--border-hairline)',
                         }}
                       >
                         {opt.label}
@@ -416,12 +438,11 @@ export function SettingsSheet({
                 </div>
               </div>
 
-              {/* Smart File-Size Budget */}
               <div>
-                <p className="text-[13px] font-semibold mb-2">
-                  Limite peso massimo PDF (Budget adattivo)
+                <p className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em] mb-2" style={{ color: 'var(--text-muted)' }}>
+                  Budget Peso Massimo (Portata fino a 1 GB)
                 </p>
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
                   {BUDGET_OPTIONS.map((opt) => {
                     const active = config.maxSizeBudgetMb === opt.value;
                     return (
@@ -430,10 +451,11 @@ export function SettingsSheet({
                         id={`btn-budget-${opt.value ?? 'none'}`}
                         type="button"
                         onClick={() => update({ maxSizeBudgetMb: opt.value })}
-                        className="min-h-[44px] rounded-xl text-[13px] font-semibold cursor-pointer active:scale-95 transition-transform"
+                        className="min-h-[44px] px-2 rounded-md text-[12px] font-semibold border cursor-pointer"
                         style={{
-                          backgroundColor: active ? 'var(--accent)' : 'var(--bg-subtle)',
-                          color: active ? '#FFFFFF' : 'var(--text-primary)',
+                          backgroundColor: active ? 'var(--accent)' : 'var(--bg-canvas)',
+                          color: active ? '#FAF8F4' : 'var(--text-primary)',
+                          borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
                         }}
                       >
                         {opt.label}
@@ -442,25 +464,30 @@ export function SettingsSheet({
                   })}
                 </div>
                 <p className="text-[12px] mt-1.5" style={{ color: 'var(--text-muted)' }}>
-                  Ottimizza automaticamente qualità e risoluzione finché il PDF rientra nel limite.
+                  Streaming pagina per pagina salva-RAM: supporta lotti estesi e PDF fino a 1 GB.
                 </p>
               </div>
 
-              {/* On-Demand Local OCR */}
-              <div className="p-3.5 rounded-2xl surface-subtle space-y-3">
+              <div
+                className="p-3.5 rounded-md border space-y-3"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
                 <label
                   htmlFor="toggle-ocr"
                   className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer"
                 >
                   <div className="flex items-start gap-2.5">
-                    <Sparkles
-                      className="w-5 h-5 mt-0.5 shrink-0"
+                    <BookOpen
+                      className="w-4 h-4 mt-0.5 shrink-0"
                       style={{ color: 'var(--accent)' }}
                     />
                     <div>
-                      <p className="text-[14px] font-semibold">OCR Locale (PDF ricercabile)</p>
+                      <p className="text-[13px] font-semibold">OCR Locale (PDF ricercabile)</p>
                       <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                        Modelli linguistici scaricati e salvati in cache solo se attivato.
+                        Scarica e mette in cache il modello lingua solo se abilitato.
                       </p>
                     </div>
                   </div>
@@ -473,13 +500,13 @@ export function SettingsSheet({
                         ocr: { ...config.ocr, enabled: e.target.checked },
                       })
                     }
-                    className="w-5 h-5 accent-blue-600 cursor-pointer shrink-0"
+                    className="w-5 h-5 accent-[#9A3224] cursor-pointer shrink-0"
                   />
                 </label>
 
                 {config.ocr.enabled && (
                   <div className="space-y-2 pt-1">
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-3 gap-1.5">
                       {OCR_LANG_OPTIONS.map((opt) => {
                         const active = config.ocr.language === opt.id;
                         return (
@@ -487,13 +514,12 @@ export function SettingsSheet({
                             key={opt.id}
                             id={`btn-ocr-lang-${opt.id}`}
                             type="button"
-                            onClick={() =>
-                              update({ ocr: { ...config.ocr, language: opt.id } })
-                            }
-                            className="min-h-[44px] rounded-xl text-[13px] font-semibold cursor-pointer"
+                            onClick={() => update({ ocr: { ...config.ocr, language: opt.id } })}
+                            className="min-h-[42px] rounded-md text-[12px] font-semibold border cursor-pointer"
                             style={{
-                              backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
-                              color: active ? '#FFFFFF' : 'var(--text-primary)',
+                              backgroundColor: active ? 'var(--ink-btn)' : 'var(--bg-surface)',
+                              color: active ? 'var(--ink-btn-text)' : 'var(--text-primary)',
+                              borderColor: 'var(--border-hairline)',
                             }}
                           >
                             {opt.label}
@@ -519,10 +545,9 @@ export function SettingsSheet({
 
           {tab === 'branding' && (
             <>
-              {/* Metadata: Title & Author */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="input-pdf-title" className="block text-[13px] font-semibold mb-1.5">
+                  <label htmlFor="input-pdf-title" className="block text-[12px] font-semibold mb-1">
                     Titolo PDF / Nome file
                   </label>
                   <input
@@ -532,13 +557,17 @@ export function SettingsSheet({
                     onChange={(e) =>
                       update({ metadata: { ...config.metadata, title: e.target.value } })
                     }
-                    placeholder="Documento SmartPhoto2PDF"
-                    className="w-full min-h-[44px] px-3 rounded-xl surface-subtle text-[14px]"
+                    placeholder="Documento PDF MST"
+                    className="w-full min-h-[44px] px-3 rounded-md border text-[14px]"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-hairline)',
+                    }}
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="input-pdf-author" className="block text-[13px] font-semibold mb-1.5">
+                  <label htmlFor="input-pdf-author" className="block text-[12px] font-semibold mb-1">
                     Autore (Metadati)
                   </label>
                   <input
@@ -549,14 +578,17 @@ export function SettingsSheet({
                       update({ metadata: { ...config.metadata, author: e.target.value } })
                     }
                     placeholder="Nome Cognome"
-                    className="w-full min-h-[44px] px-3 rounded-xl surface-subtle text-[14px]"
+                    className="w-full min-h-[44px] px-3 rounded-md border text-[14px]"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-hairline)',
+                    }}
                   />
                 </div>
               </div>
 
-              {/* Header Text */}
               <div>
-                <label htmlFor="input-header-text" className="block text-[13px] font-semibold mb-1.5">
+                <label htmlFor="input-header-text" className="block text-[12px] font-semibold mb-1">
                   Intestazione pagina
                 </label>
                 <input
@@ -564,8 +596,12 @@ export function SettingsSheet({
                   type="text"
                   value={config.headerText}
                   onChange={(e) => update({ headerText: e.target.value })}
-                  placeholder="Es. Ricevute spese · {data}"
-                  className="w-full min-h-[44px] px-3 rounded-xl surface-subtle text-[14px]"
+                  placeholder="Es. Fascicolo · {data}"
+                  className="w-full min-h-[44px] px-3 rounded-md border text-[14px]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-hairline)',
+                  }}
                 />
                 <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                   {(['{pagina}', '{totale}', '{data}'] as const).map((token) => (
@@ -573,7 +609,11 @@ export function SettingsSheet({
                       key={`h-${token}`}
                       type="button"
                       onClick={() => insertPlaceholder('headerText', token)}
-                      className="min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono font-semibold surface-subtle cursor-pointer"
+                      className="min-h-[34px] px-2 rounded-sm font-mono-index text-[11px] font-semibold border cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                      }}
                     >
                       + {token}
                     </button>
@@ -581,9 +621,8 @@ export function SettingsSheet({
                 </div>
               </div>
 
-              {/* Footer Text */}
               <div>
-                <label htmlFor="input-footer-text" className="block text-[13px] font-semibold mb-1.5">
+                <label htmlFor="input-footer-text" className="block text-[12px] font-semibold mb-1">
                   Piè di pagina
                 </label>
                 <input
@@ -592,7 +631,11 @@ export function SettingsSheet({
                   value={config.footerText}
                   onChange={(e) => update({ footerText: e.target.value })}
                   placeholder="Pagina {pagina} di {totale}"
-                  className="w-full min-h-[44px] px-3 rounded-xl surface-subtle text-[14px]"
+                  className="w-full min-h-[44px] px-3 rounded-md border text-[14px]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-hairline)',
+                  }}
                 />
                 <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                   {(['{pagina}', '{totale}', '{data}'] as const).map((token) => (
@@ -600,7 +643,11 @@ export function SettingsSheet({
                       key={`f-${token}`}
                       type="button"
                       onClick={() => insertPlaceholder('footerText', token)}
-                      className="min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono font-semibold surface-subtle cursor-pointer"
+                      className="min-h-[34px] px-2 rounded-sm font-mono-index text-[11px] font-semibold border cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-hairline)',
+                      }}
                     >
                       + {token}
                     </button>
@@ -608,14 +655,19 @@ export function SettingsSheet({
                 </div>
               </div>
 
-              {/* Text Watermark */}
-              <div className="p-3.5 rounded-2xl surface-subtle space-y-3">
+              <div
+                className="p-3.5 rounded-md border space-y-3"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
                 <label
                   htmlFor="toggle-watermark"
                   className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer"
                 >
                   <div>
-                    <p className="text-[14px] font-semibold">Filigrana testuale</p>
+                    <p className="text-[13px] font-semibold">Filigrana testuale</p>
                     <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                       Testo diagonale semitrasparente su ogni pagina
                     </p>
@@ -625,11 +677,9 @@ export function SettingsSheet({
                     type="checkbox"
                     checked={config.watermark.enabled}
                     onChange={(e) =>
-                      update({
-                        watermark: { ...config.watermark, enabled: e.target.checked },
-                      })
+                      update({ watermark: { ...config.watermark, enabled: e.target.checked } })
                     }
-                    className="w-5 h-5 accent-blue-600 cursor-pointer shrink-0"
+                    className="w-5 h-5 accent-[#9A3224] cursor-pointer shrink-0"
                   />
                 </label>
 
@@ -643,14 +693,17 @@ export function SettingsSheet({
                         update({ watermark: { ...config.watermark, text: e.target.value } })
                       }
                       placeholder="RISERVATO / BOZZA"
-                      className="w-full min-h-[44px] px-3 rounded-xl text-[14px]"
-                      style={{ backgroundColor: 'var(--bg-surface)' }}
+                      className="w-full min-h-[44px] px-3 rounded-md border text-[14px]"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-hairline)',
+                      }}
                     />
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <div className="flex justify-between text-[12px] font-medium">
                           <span>Opacità</span>
-                          <span className="tabular-nums">
+                          <span className="font-mono-index">
                             {Math.round(config.watermark.opacity * 100)}%
                           </span>
                         </div>
@@ -674,7 +727,7 @@ export function SettingsSheet({
                       <div>
                         <div className="flex justify-between text-[12px] font-medium">
                           <span>Rotazione</span>
-                          <span className="tabular-nums">{config.watermark.rotation}°</span>
+                          <span className="font-mono-index">{config.watermark.rotation}°</span>
                         </div>
                         <input
                           type="range"
@@ -697,18 +750,23 @@ export function SettingsSheet({
                 )}
               </div>
 
-              {/* Client-Side Verified PDF Password Encryption */}
-              <div className="p-3.5 rounded-2xl surface-subtle space-y-3">
+              <div
+                className="p-3.5 rounded-md border space-y-3"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
                 <label
                   htmlFor="toggle-pdf-password"
                   className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer"
                 >
                   <div className="flex items-start gap-2.5">
-                    <Lock className="w-5 h-5 mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                    <Lock className="w-4 h-4 mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
                     <div>
-                      <p className="text-[14px] font-semibold">Protezione Password PDF</p>
+                      <p className="text-[13px] font-semibold">Protezione Password PDF</p>
                       <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                        Cifratura locale RC4-128 on-device (nessun server)
+                        Cifratura locale RC4-128 on-device
                       </p>
                     </div>
                   </div>
@@ -721,7 +779,7 @@ export function SettingsSheet({
                         encryption: { ...config.encryption, enabled: e.target.checked },
                       })
                     }
-                    className="w-5 h-5 accent-blue-600 cursor-pointer shrink-0"
+                    className="w-5 h-5 accent-[#9A3224] cursor-pointer shrink-0"
                   />
                 </label>
 
@@ -742,14 +800,20 @@ export function SettingsSheet({
                         }
                         placeholder="Inserisci password apertura PDF"
                         autoComplete="new-password"
-                        className="flex-1 min-h-[44px] px-3 rounded-xl text-[14px]"
-                        style={{ backgroundColor: 'var(--bg-surface)' }}
+                        className="flex-1 min-h-[44px] px-3 rounded-md border text-[14px]"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                        }}
                       />
                       <button
                         type="button"
                         onClick={() => setShowPassword((v) => !v)}
-                        className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center cursor-pointer"
-                        style={{ backgroundColor: 'var(--bg-surface)' }}
+                        className="min-w-[44px] min-h-[44px] rounded-md border flex items-center justify-center cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                        }}
                         aria-label={showPassword ? 'Nascondi password' : 'Mostra password'}
                       >
                         {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}

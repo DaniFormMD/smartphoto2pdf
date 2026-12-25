@@ -1,106 +1,117 @@
-import { Camera, Images, Lock, ScanLine, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { Camera, FolderOpen, Scissors } from 'lucide-react';
 
 interface EmptyStateProps {
   onOpenCamera: () => void;
   onOpenGallery: () => void;
+  onOpenSplitter: () => void;
 }
 
-export function EmptyState({ onOpenCamera, onOpenGallery }: EmptyStateProps) {
+export function EmptyState({ onOpenCamera, onOpenGallery, onOpenSplitter }: EmptyStateProps) {
   return (
-    <section className="surface-card rounded-3xl p-5 sm:p-6 flex flex-col gap-5">
-      <div className="space-y-2">
-        <div
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-semibold"
-          style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)' }}
-        >
-          <Lock className="w-3.5 h-3.5" />
-          Elaborazione 100% locale sul telefono
+    <section className="surface-card rounded-lg overflow-hidden">
+      {/* Editorial masthead block */}
+      <div className="p-5 sm:p-6 space-y-3 border-b" style={{ borderColor: 'var(--border-hairline)' }}>
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.16em]"
+            style={{ color: 'var(--accent)' }}
+          >
+            ARCHIVIO LOCALE · ZERO SERVER
+          </span>
+          <span
+            className="font-mono-index text-[10px] uppercase tracking-wider"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            FINO A 1 GB
+          </span>
         </div>
-        <h2 className="text-[22px] font-bold tracking-tight leading-snug">
-          Trasforma foto e documenti in PDF nitidi e leggeri
+
+        <h2 className="font-editorial text-[25px] sm:text-[28px] font-bold tracking-tight leading-[1.15]">
+          Componi, ordina e taglia i tuoi PDF direttamente sul telefono.
         </h2>
+
         <p className="text-[14px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-          Nessun upload su server, funziona anche offline. Supporta foto da fotocamera, JPG, PNG,
-          WEBP e HEIC da iPhone.
+          Elaborazione 100% locale e offline per lotti numerosi di foto (`JPG`, `PNG`, `WEBP`,
+          `HEIC`), riordino automatico intelligente e taglio per capitoli o manuale.
         </p>
-      </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        <button
-          id="btn-empty-camera"
-          type="button"
-          onClick={onOpenCamera}
-          className="min-h-[54px] px-4 py-3 rounded-2xl font-semibold text-[15px] flex items-center justify-center gap-2 active:scale-[0.97] transition-transform cursor-pointer"
-          style={{ backgroundColor: 'var(--accent)', color: '#FFFFFF' }}
-        >
-          <Camera className="w-5 h-5 shrink-0" />
-          Scatta Foto
-        </button>
+        <div className="pt-2 grid grid-cols-2 gap-2.5">
+          <button
+            id="btn-empty-camera"
+            type="button"
+            onClick={onOpenCamera}
+            className="min-h-[50px] px-4 rounded-md font-semibold text-[14px] flex items-center justify-center gap-2 active:translate-y-[1px] transition-transform cursor-pointer"
+            style={{ backgroundColor: 'var(--ink-btn)', color: 'var(--ink-btn-text)' }}
+          >
+            <Camera className="w-[18px] h-[18px] shrink-0" />
+            Scatta Foto
+          </button>
+
+          <button
+            id="btn-empty-gallery"
+            type="button"
+            onClick={onOpenGallery}
+            className="min-h-[50px] px-4 rounded-md font-semibold text-[14px] flex items-center justify-center gap-2 border active:translate-y-[1px] transition-transform cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              color: 'var(--text-primary)',
+              borderColor: 'var(--border-strong)',
+            }}
+          >
+            <FolderOpen className="w-[18px] h-[18px] shrink-0" />
+            Carica Foto
+          </button>
+        </div>
 
         <button
-          id="btn-empty-gallery"
+          id="btn-empty-split-pdf"
           type="button"
-          onClick={onOpenGallery}
-          className="min-h-[54px] px-4 py-3 rounded-2xl font-semibold text-[15px] flex items-center justify-center gap-2 active:scale-[0.97] transition-transform cursor-pointer"
+          onClick={onOpenSplitter}
+          className="w-full min-h-[46px] px-4 rounded-md text-[13px] font-semibold flex items-center justify-center gap-2 border active:translate-y-[1px] transition-transform cursor-pointer"
           style={{
-            backgroundColor: 'var(--bg-subtle)',
-            color: 'var(--text-primary)',
+            backgroundColor: 'transparent',
+            color: 'var(--accent)',
+            borderColor: 'var(--border-hairline)',
           }}
         >
-          <Images className="w-5 h-5 shrink-0" />
-          Galleria
+          <Scissors className="w-4 h-4 shrink-0" />
+          Hai già un PDF? Taglialo per capitoli o manualmente
         </button>
       </div>
 
-      <div
-        className="pt-4 border-t grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px]"
+      {/* Restrained typographic index of capabilities (NO icon-stuffed bento boxes) */}
+      <dl
+        className="divide-y text-[13px]"
         style={{ borderColor: 'var(--border-hairline)' }}
       >
-        <div className="flex items-start gap-2.5">
-          <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-          >
-            <ScanLine className="w-4 h-4" />
-          </div>
-          <div>
-            <p className="font-semibold leading-tight">Auto-Crop & Prospettiva</p>
-            <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Rileva bordi + lente di precisione touch
-            </p>
-          </div>
+        <div
+          className="px-5 py-3 flex items-baseline justify-between gap-4"
+          style={{ borderColor: 'var(--border-hairline)' }}
+        >
+          <dt className="font-semibold shrink-0">01 · Riordino Intelligente</dt>
+          <dd className="text-right text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            Numeri pagina OCR, date EXIF, nomi file e contesto visivo
+          </dd>
         </div>
-
-        <div className="flex items-start gap-2.5">
-          <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-          >
-            <Sparkles className="w-4 h-4" />
-          </div>
-          <div>
-            <p className="font-semibold leading-tight">OCR On-Demand</p>
-            <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              PDF ricercabile ITA/ENG scaricato solo se attivo
-            </p>
-          </div>
+        <div
+          className="px-5 py-3 flex items-baseline justify-between gap-4"
+          style={{ borderColor: 'var(--border-hairline)' }}
+        >
+          <dt className="font-semibold shrink-0">02 · Taglia PDF</dt>
+          <dd className="text-right text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            Capitoli automatici, forbici visive o intervalli liberi + ZIP
+          </dd>
         </div>
-
-        <div className="flex items-start gap-2.5">
-          <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </div>
-          <div>
-            <p className="font-semibold leading-tight">Budget Peso MB</p>
-            <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Compressione adattiva 2 / 5 / 10 MB
-            </p>
-          </div>
+        <div
+          className="px-5 py-3 flex items-baseline justify-between gap-4"
+          style={{ borderColor: 'var(--border-hairline)' }}
+        >
+          <dt className="font-semibold shrink-0">03 · Alta Portata 1 GB</dt>
+          <dd className="text-right text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            Streaming pagina per pagina e anteprime lazy salva-RAM
+          </dd>
         </div>
-      </div>
+      </dl>
     </section>
   );
 }

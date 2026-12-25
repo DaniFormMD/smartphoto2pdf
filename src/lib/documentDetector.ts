@@ -2,6 +2,7 @@ import {
   FULL_FRAME_QUAD,
   type CropQuad,
   type DocumentDetectionResult,
+  type PhotoVisualProfile,
   type Point,
   type VisualFilter,
 } from '../types';
@@ -1022,3 +1023,94 @@ export function applyVisualFilter(
 
   return out;
 }
+
+/**
+ * Compute a compact 4x4 spatial RGB + document/photo heuristic fingerprint
+ * on an RGBA buffer (~1 ms on mobile). Used by Smart Auto-Ordering and
+ * automatic Chapter/Context segmentation.
+ */
+export function computeVisualProfile(
+  rgba: Uint8ClampedArray,
+  w: number,
+  h: number,
+): PhotoVisualProfile {
+  const safeW = Math.max(1, w);
+  const safeH = Math.max(1, h);
+  const gridSums = new Float64Array(16 * 3);
+  const gridCounts = new Uint32Array(16);
+
+  const stepX = Math.max(1, Math.floor(safeW / 64));
+  const stepY = Math.max(1, Math.floor(safeH / 64));
+
+  let lumaSum = 0;
+  let chromaSum = 0;
+  let paperCount = 0;
+  let edgeSum = 0;
+  let sampleCount = 0;
+
+  for (let y = 0; y < safeH; y += stepY) {
+    const gy = Math.min(3, Math.floor((y * 4) / safeH));
+    for (let x = 0; x < safeW; x += stepX) {
+      const gx = Math.min(3, Math.floor((x * 4) / safeW));
+      const idx = (y * safeW + x) * 4;
+      const a = rgba[idx + 3]! / 255;
+      const r = (rgba[idx]! * a + 255 * (1 - a)) / 255;
+      const g = (rgba[idx + 1]! * a + 255 * (1 - a)) / 255;
+      const b = (rgba[idx + 2]! * a + 255 * (1 - a)) / 255;
+
+      const cell = gy * 4 + gx;
+      gridSums[cell * 3] = (gridSums[cell * 3] ?? 0) + r;
+      gridSums[cell * 3 + 1] = (gridSums[cell * 3 + 1] ?? 0) + g;
+      gridSums[cell * 3 + 2] = (gridSums[cell * 3 + 2] ?? 0) + b;
+      gridCounts[cell] = (gridCounts[cell] ?? 0) + 1;
+
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const chroma = maxC - minC;
+
+      lumaSum += luma;
+      chromaSum += chroma;
+      if (luma > 0.72 && chroma < 0.14) {
+        paperCount++;
+      }
+
+      if (x + stepX < safeW) {
+        const nextIdx = (y * safeW + (x + stepX)) * 4;
+        const nextLuma =
+          (0.299 * rgba[nextIdx]! + 0.587 * rgba[nextIdx + 1]! + 0.114 * rgba[nextIdx + 2]!) / 255;
+        if (Math.abs(luma - nextLuma) > 0.16) {
+          edgeSum++;
+        }
+      }
+      sampleCount++;
+    }
+  }
+
+  const gridRgb: number[] = [];
+  for (let c = 0; c < 16; c++) {
+    const cnt = Math.max(1, gridCounts[c] ?? 1);
+    gridRgb.push(
+      Number(((gridSums[c * 3] ?? 0) / cnt).toFixed(3)),
+      Number(((gridSums[c * 3 + 1] ?? 0) / cnt).toFixed(3)),
+      Number(((gridSums[c * 3 + 2] ?? 0) / cnt).toFixed(3)),
+    );
+  }
+
+  const denom = Math.max(1, sampleCount);
+  const meanBrightness = Number((lumaSum / denom).toFixed(3));
+  const colorfulness = Number((chromaSum / denom).toFixed(3));
+  const paperRatio = Number((paperCount / denom).toFixed(3));
+  const edgeDensity = Number((edgeSum / denom).toFixed(3));
+  const looksLikeDocument = paperRatio >= 0.42 && colorfulness <= 0.16;
+
+  return {
+    gridRgb,
+    meanBrightness,
+    colorfulness,
+    edgeDensity,
+    paperRatio,
+    looksLikeDocument,
+  };
+}
+

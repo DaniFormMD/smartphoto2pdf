@@ -1,4 +1,4 @@
-import { Camera, Eye, Images, Loader2, Share2, SlidersHorizontal } from 'lucide-react';
+import { Camera, Eye, FolderOpen, Loader2, Scissors, Share2, SlidersHorizontal } from 'lucide-react';
 import type { ExportProgress } from '../types';
 
 interface BottomActionBarProps {
@@ -7,6 +7,7 @@ interface BottomActionBarProps {
   exportProgress: ExportProgress;
   onCameraFiles: (files: FileList | null) => void;
   onGalleryFiles: (files: FileList | null) => void;
+  onOpenSplitter: () => void;
   onOpenSettings: () => void;
   onOpenPreview: () => void;
   onExportPdf: () => void;
@@ -20,6 +21,7 @@ export function BottomActionBar({
   exportProgress,
   onCameraFiles,
   onGalleryFiles,
+  onOpenSplitter,
   onOpenSettings,
   onOpenPreview,
   onExportPdf,
@@ -36,7 +38,6 @@ export function BottomActionBar({
       aria-label="Barra azioni principale"
       className="fixed bottom-0 inset-x-0 z-30 surface-dock pb-safe pt-2.5 px-3"
     >
-      {/* Hidden native mobile file pickers */}
       <input
         ref={cameraInputRef}
         id="input-camera"
@@ -63,19 +64,18 @@ export function BottomActionBar({
       />
 
       <div className="max-w-2xl mx-auto space-y-2">
-        {/* Progress bar when processing/exporting */}
         {isExporting && (
-          <div className="px-1">
-            <div className="flex items-center justify-between text-[12px] font-medium mb-1">
+          <div className="px-0.5">
+            <div className="flex items-center justify-between font-mono-index text-[11px] mb-1">
               <span className="truncate">{exportProgress.message}</span>
-              <span className="tabular-nums shrink-0 ml-2">{exportProgress.percent}%</span>
+              <span className="shrink-0 ml-2">{exportProgress.percent}%</span>
             </div>
             <div
-              className="h-1.5 w-full rounded-full overflow-hidden"
+              className="h-[3px] w-full overflow-hidden"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
               <div
-                className="h-full rounded-full transition-all duration-200"
+                className="h-full transition-all duration-200"
                 style={{
                   width: `${Math.max(6, exportProgress.percent)}%`,
                   backgroundColor: 'var(--accent)',
@@ -85,45 +85,46 @@ export function BottomActionBar({
           </div>
         )}
 
-        {/* Primary Export CTA (visible when at least 1 photo is loaded) */}
         {photoCount > 0 && (
           <button
             id="btn-export-pdf"
             type="button"
             disabled={isExporting || isImporting}
             onClick={onExportPdf}
-            className="w-full min-h-[50px] px-4 rounded-2xl font-bold text-[15px] flex items-center justify-center gap-2 active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-60"
+            className="w-full min-h-[48px] px-4 rounded-md font-bold text-[14px] tracking-wide flex items-center justify-center gap-2 active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-60"
             style={{
               backgroundColor: 'var(--accent)',
-              color: '#FFFFFF',
-              boxShadow: '0 6px 18px rgba(29, 92, 229, 0.28)',
+              color: '#FAF8F4',
             }}
           >
             {isExporting ? (
               <>
-                <Loader2 className="w-5 h-5 animate-spin" />
-                Creazione PDF...
+                <Loader2 className="w-[18px] h-[18px] animate-spin" />
+                Composizione PDF...
               </>
             ) : (
               <>
-                <Share2 className="w-5 h-5" />
+                <Share2 className="w-[18px] h-[18px]" />
                 Condividi / Salva PDF
               </>
             )}
           </button>
         )}
 
-        {/* One-handed Quick Acquisition & Drawer Controls (all >= 44x44px) */}
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-5 gap-1.5">
           <button
             id="btn-dock-camera"
             type="button"
             disabled={isImporting || isExporting}
             onClick={() => cameraInputRef.current?.click()}
-            className="min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold active:scale-95 transition-transform cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
           >
-            <Camera className="w-5 h-5" />
+            <Camera className="w-[18px] h-[18px]" />
             Scatta
           </button>
 
@@ -132,11 +133,31 @@ export function BottomActionBar({
             type="button"
             disabled={isImporting || isExporting}
             onClick={() => galleryInputRef.current?.click()}
-            className="min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold active:scale-95 transition-transform cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
           >
-            <Images className="w-5 h-5" />
+            <FolderOpen className="w-[18px] h-[18px]" />
             Galleria
+          </button>
+
+          <button
+            id="btn-dock-split"
+            type="button"
+            disabled={isExporting}
+            onClick={onOpenSplitter}
+            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--accent)',
+            }}
+          >
+            <Scissors className="w-[18px] h-[18px]" />
+            Taglia
           </button>
 
           <button
@@ -144,10 +165,14 @@ export function BottomActionBar({
             type="button"
             disabled={isExporting}
             onClick={onOpenSettings}
-            className="min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold active:scale-95 transition-transform cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
           >
-            <SlidersHorizontal className="w-5 h-5" />
+            <SlidersHorizontal className="w-[18px] h-[18px]" />
             Opzioni
           </button>
 
@@ -156,10 +181,14 @@ export function BottomActionBar({
             type="button"
             disabled={photoCount === 0 || isExporting}
             onClick={onOpenPreview}
-            className="min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold active:scale-95 transition-transform cursor-pointer disabled:opacity-40"
-            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-40"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
           >
-            <Eye className="w-5 h-5" />
+            <Eye className="w-[18px] h-[18px]" />
             Anteprima
           </button>
         </div>

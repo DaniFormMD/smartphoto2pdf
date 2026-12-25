@@ -193,7 +193,7 @@ export async function sharePreparedPdfFile(
         await navigator.share({
           files: [file],
           title: title || file.name,
-          text: 'Documento PDF generato offline con SmartPhoto2PDF',
+          text: 'Documento PDF generato offline con PDF MST',
         });
         return { method: 'web-share', fileName: file.name };
       }

@@ -1,17 +1,23 @@
 /**
- * Mobile RAM protection utilities.
+ * Mobile RAM & High-Capacity Protection Utilities for PDF MST.
  *
- * Safari iOS enforces strict canvas memory ceilings (~16.7 MP total area on
- * older iPhones, aggressive jetsam termination when detached canvases or
- * ObjectURLs accumulate). Every temporary canvas and blob URL MUST pass
- * through these helpers so memory is reclaimed immediately.
+ * Supports large multi-hundred photo batches and high-capacity PDFs up to 1 GB
+ * by:
+ * - Capping per-canvas pixel area below Safari iOS's 16.7 MP ceiling
+ * - Keeping only tiny thumbnails in memory (editor previews created lazily)
+ * - Deterministically revoking ObjectURLs and zeroing temporary canvases
+ * - Streaming images into pdf-lib one by one so peak RAM stays minimal
  */
 
-/** Hard pixel area ceiling to stay safely under iOS Safari's ~16.7 MP limit */
-export const IOS_SAFE_MAX_PIXELS = 12_000_000;
+/** Hard single-canvas pixel ceiling safely under iOS Safari's ~16.7 MP limit */
+export const IOS_SAFE_MAX_PIXELS = 15_500_000;
 export const DEFAULT_MAX_LONG_EDGE = 2400;
-export const THUMBNAIL_MAX_LONG_EDGE = 420;
+export const HIGH_CAPACITY_MAX_LONG_EDGE = 4096;
+export const THUMBNAIL_MAX_LONG_EDGE = 360;
 export const EDITOR_PREVIEW_MAX_LONG_EDGE = 1280;
+/** High-capacity target ceiling: 1 GB (1024 MB) */
+export const MAX_PDF_CAPACITY_MB = 1024;
+export const MAX_PDF_CAPACITY_BYTES = MAX_PDF_CAPACITY_MB * 1024 * 1024;
 
 const activeObjectUrls = new Set<string>();
 
@@ -24,7 +30,7 @@ export interface SafeDimensions {
 
 /**
  * Compute RAM-safe target dimensions given raw image dimensions and a
- * configurable maximum long-edge threshold.
+ * configurable maximum long-edge threshold (up to 4096 px).
  */
 export function computeSafeDimensions(
   srcWidth: number,
@@ -34,7 +40,7 @@ export function computeSafeDimensions(
 ): SafeDimensions {
   const safeW = Math.max(1, Math.round(srcWidth));
   const safeH = Math.max(1, Math.round(srcHeight));
-  const clampedMaxEdge = Math.max(128, Math.round(maxLongEdge));
+  const clampedMaxEdge = Math.max(128, Math.min(HIGH_CAPACITY_MAX_LONG_EDGE, Math.round(maxLongEdge)));
 
   let scale = 1;
   const longEdge = Math.max(safeW, safeH);
@@ -103,8 +109,7 @@ export function getTrackedObjectUrlCount(): number {
 
 /**
  * Immediately release GPU/RAM backing store of an HTMLCanvasElement or
- * OffscreenCanvas. Setting width & height to 0 forces WebKit/Safari iOS to
- * drop the backing bitmap synchronously instead of waiting for GC.
+ * OffscreenCanvas.
  */
 export function releaseCanvas(
   canvas: HTMLCanvasElement | OffscreenCanvas | null | undefined,
@@ -131,7 +136,17 @@ export function releaseImageBitmap(bitmap: ImageBitmap | null | undefined): void
 }
 
 /**
- * Format byte sizes into human-readable KB / MB labels.
+ * Yield briefly to the browser event loop during large batch processing so the
+ * mobile UI stays responsive even when importing/exporting hundreds of photos.
+ */
+export function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+/**
+ * Format byte sizes into human-readable B / KB / MB / GB labels (up to 1 GB+).
  */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
@@ -139,5 +154,7 @@ export function formatBytes(bytes: number): string {
   const kb = bytes / 1024;
   if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
   const mb = kb / 1024;
-  return `${mb.toFixed(mb >= 10 ? 1 : 2)} MB`;
+  if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 0 : mb >= 10 ? 1 : 2)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
 }

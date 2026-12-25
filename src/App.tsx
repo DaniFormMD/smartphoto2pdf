@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, Sparkles } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, Loader2 } from 'lucide-react';
 import { BottomActionBar } from './components/BottomActionBar';
 import { CropEditorModal } from './components/CropEditorModal';
 import { EmptyState } from './components/EmptyState';
@@ -9,11 +9,12 @@ import { PhotoGrid } from './components/PhotoGrid';
 import { PresetStrip } from './components/PresetStrip';
 import { PreviewSheet } from './components/PreviewSheet';
 import { SettingsSheet } from './components/SettingsSheet';
+import { SplitPdfSheet } from './components/SplitPdfSheet';
 import {
   disposeImageWorker,
   disposePhotoItem,
   disposePhotoList,
-  importPhotoFile,
+  importPhotoBatch,
 } from './lib/imagePipeline';
 import { formatBytes, revokeAllTrackedObjectUrls } from './lib/memoryGuard';
 import { estimatePdfSizeBytes, generateSmartPdf } from './lib/pdfEngine';
@@ -24,7 +25,15 @@ import {
   revokePreparedPdfUrls,
   shareOrDownloadPdf,
 } from './lib/shareExport';
-import type { CropQuad, ExportProgress, PdfConfig, PhotoItem, VisualFilter } from './types';
+import { analyzeAndOrderPhotos, detectChaptersFromPhotos } from './lib/smartOrderEngine';
+import type {
+  ChapterSegment,
+  CropQuad,
+  ExportProgress,
+  PdfConfig,
+  PhotoItem,
+  VisualFilter,
+} from './types';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -46,12 +55,17 @@ const IDLE_PROGRESS: ExportProgress = {
 
 export function App() {
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [previousOrderIds, setPreviousOrderIds] = useState<string[] | null>(null);
+  const [detectedChapters, setDetectedChapters] = useState<ChapterSegment[]>([]);
   const [config, setConfig] = useState<PdfConfig>(() => createDefaultPdfConfig());
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isSplitOpen, setIsSplitOpen] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [importStatus, setImportStatus] = useState('');
+  const [isAnalyzingOrder, setIsAnalyzingOrder] = useState(false);
+  const [analysisStatus, setAnalysisStatus] = useState('');
   const [exportProgress, setExportProgress] = useState<ExportProgress>(IDLE_PROGRESS);
   const [readyExport, setReadyExport] = useState<ReadyExportState | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -73,10 +87,9 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 4500);
+    }, 5000);
   }, []);
 
-  // Theme preference syncing
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'auto') {
@@ -86,7 +99,6 @@ export function App() {
     }
   }, [theme]);
 
-  // Online/offline + PWA beforeinstallprompt listeners
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
     const onOffline = () => setIsOffline(true);
@@ -106,7 +118,6 @@ export function App() {
     };
   }, []);
 
-  // Deterministic memory cleanup on unmount
   useEffect(() => {
     return () => {
       revokeAllTrackedObjectUrls();
@@ -114,12 +125,19 @@ export function App() {
     };
   }, []);
 
+  // Recompute automatic chapter segments whenever photo list or order changes
+  const activeChapters = useMemo(() => {
+    if (photos.length === 0) return [];
+    if (detectedChapters.length > 0) return detectedChapters;
+    return detectChaptersFromPhotos(photos);
+  }, [photos, detectedChapters]);
+
   const handleInstallPwa = async () => {
     if (!installPrompt) return;
     await installPrompt.prompt();
     const choice = await installPrompt.userChoice;
     if (choice.outcome === 'accepted') {
-      showToast('success', 'SmartPhoto2PDF aggiunta alla schermata Home.');
+      showToast('success', 'PDF MST aggiunta alla schermata Home.');
     }
     setInstallPrompt(null);
   };
@@ -133,45 +151,36 @@ export function App() {
       if (!fileList || fileList.length === 0) return;
       const files = Array.from(fileList);
       setIsImporting(true);
+      setDetectedChapters([]);
+      setPreviousOrderIds(null);
 
       const presetDef = config.preset !== 'custom' ? getPresetById(config.preset) : null;
       const defaultFilter: VisualFilter = presetDef?.defaultFilter ?? 'original';
       const autoEnableCrop = presetDef?.defaultAutoCrop ?? true;
 
-      const imported: PhotoItem[] = [];
-      let failedCount = 0;
+      const { importedCount, failedCount } = await importPhotoBatch(files, {
+        maxLongEdge: config.maxLongEdge,
+        defaultFilter,
+        autoEnableCrop,
+        onProgress: (done, total, name) => {
+          setImportStatus(`Caricamento ${done}/${total} · ${name}`);
+        },
+        onChunkReady: (chunk) => {
+          setPhotos((prev) => [...prev, ...chunk]);
+        },
+      });
 
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i]!;
-        setImportStatus(`Importazione ${i + 1}/${files.length}: ${file.name}`);
-        try {
-          const item = await importPhotoFile(file, {
-            fileName: file.name,
-            maxLongEdge: config.maxLongEdge,
-            defaultFilter,
-            autoEnableCrop,
-          });
-          imported.push(item);
-        } catch {
-          failedCount++;
-        }
-      }
-
-      if (imported.length > 0) {
-        setPhotos((prev) => [...prev, ...imported]);
+      if (importedCount > 0) {
         showToast(
           'success',
-          imported.length === 1
-            ? 'Foto aggiunta e ottimizzata in memoria locale.'
-            : `${imported.length} foto aggiunte e ottimizzate in locale.`,
+          importedCount === 1
+            ? 'Foto aggiunta e indicizzata in memoria locale.'
+            : `${importedCount} foto aggiunte (modalità salva-RAM attiva).`,
         );
       }
 
       if (failedCount > 0) {
-        showToast(
-          'error',
-          `${failedCount} file non supportati o corrotti sono stati saltati.`,
-        );
+        showToast('error', `${failedCount} file non supportati o corrotti sono stati saltati.`);
       }
 
       setIsImporting(false);
@@ -179,6 +188,81 @@ export function App() {
     },
     [config.maxLongEdge, config.preset, showToast],
   );
+
+  const handleAutoOrder = useCallback(
+    async (useOcr: boolean) => {
+      if (photos.length < 2) return;
+      setIsAnalyzingOrder(true);
+      setAnalysisStatus(
+        useOcr
+          ? 'Avvio lettura OCR di numeri pagina e capitoli...'
+          : 'Analisi EXIF, nomi file e contesto visivo...',
+      );
+
+      try {
+        const snapshotOrder = photos.map((p) => p.id);
+        const result = await analyzeAndOrderPhotos(photos, {
+          useOcr,
+          ocrLanguage: config.ocr.language,
+          onProgress: (_cur, _tot, msg) => setAnalysisStatus(msg),
+        });
+
+        const byId = new Map(photos.map((p) => [p.id, p]));
+        const reordered: PhotoItem[] = [];
+        for (const id of result.orderedIds) {
+          const item = byId.get(id);
+          if (item) {
+            reordered.push({
+              ...item,
+              detectedPageNumber: result.detectedPageNumbers[id] ?? item.detectedPageNumber ?? null,
+              detectedChapterTitle:
+                result.detectedChapterTitles[id] ?? item.detectedChapterTitle ?? null,
+            });
+          }
+        }
+
+        setPhotos(reordered);
+        setDetectedChapters(result.chapters);
+        if (result.changedOrder) {
+          setPreviousOrderIds(snapshotOrder);
+        }
+        showToast('success', result.summary);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Errore analisi automatica ordine.';
+        showToast('error', msg);
+      } finally {
+        setIsAnalyzingOrder(false);
+        setAnalysisStatus('');
+      }
+    },
+    [photos, config.ocr.language, showToast],
+  );
+
+  const handleUndoOrder = () => {
+    if (!previousOrderIds) return;
+    setPhotos((prev) => {
+      const byId = new Map(prev.map((p) => [p.id, p]));
+      const restored: PhotoItem[] = [];
+      for (const id of previousOrderIds) {
+        const item = byId.get(id);
+        if (item) restored.push(item);
+      }
+      // Append any newly added photos not in snapshot
+      for (const p of prev) {
+        if (!previousOrderIds.includes(p.id)) restored.push(p);
+      }
+      return restored;
+    });
+    setPreviousOrderIds(null);
+    setDetectedChapters([]);
+    showToast('info', 'Ordine precedente ripristinato.');
+  };
+
+  const handleReorderManual = (nextPhotos: PhotoItem[]) => {
+    setPhotos(nextPhotos);
+    setDetectedChapters([]);
+    setPreviousOrderIds(null);
+  };
 
   const handleSelectPreset = (preset: PresetDefinition) => {
     setConfig((prev) => ({
@@ -195,7 +279,7 @@ export function App() {
       })),
     );
 
-    showToast('info', `Preset "${preset.label}" applicato.`);
+    showToast('info', `Profilo "${preset.label}" applicato.`);
   };
 
   const handleRotatePhoto = (id: string) => {
@@ -212,6 +296,7 @@ export function App() {
       if (target) disposePhotoItem(target);
       return prev.filter((p) => p.id !== id);
     });
+    setDetectedChapters([]);
   };
 
   const handleClearAll = () => {
@@ -219,12 +304,14 @@ export function App() {
       disposePhotoList(prev);
       return [];
     });
-    showToast('info', 'Tutte le foto rimosse dalla memoria.');
+    setDetectedChapters([]);
+    setPreviousOrderIds(null);
+    showToast('info', 'Archivio temporaneo svuotato.');
   };
 
   const handleApplyFilterToAll = (filter: VisualFilter) => {
     setPhotos((prev) => prev.map((p) => ({ ...p, filter })));
-    showToast('info', 'Profilo visivo applicato a tutte le foto.');
+    showToast('info', 'Profilo stampa applicato a tutti i fogli.');
   };
 
   const handleSaveEditor = (updated: {
@@ -243,7 +330,6 @@ export function App() {
               cropQuad: updated.cropQuad,
               filter: updated.filter,
               rotation: updated.rotation,
-              // Clear cached OCR if visual geometry changed
               ocrResult: null,
             }
           : p,
@@ -276,7 +362,7 @@ export function App() {
         stage: 'preparing',
         current: 0,
         total: photos.length,
-        message: 'Preparazione elaborazione on-device...',
+        message: 'Avvio composizione streaming on-device...',
         percent: 5,
       });
 
@@ -287,7 +373,6 @@ export function App() {
       const prepared = createPreparedPdfUrls(result.bytes, result.fileName);
       const exportTitle = config.metadata.title || result.fileName;
 
-      // Keep PDF ready in a dedicated sheet with fresh user-gesture Download, Share, Open, & Viewer
       setReadyExport((prev) => {
         if (prev) revokePreparedPdfUrls(prev.prepared);
         return { result, prepared, title: exportTitle };
@@ -304,7 +389,7 @@ export function App() {
         showToast('info', 'Condivisione annullata: puoi scaricare il PDF dalla scheda aperta.');
       } else {
         const suffixParts: string[] = [
-          `${result.pageCount} ${result.pageCount === 1 ? 'pag.' : 'pag.'}`,
+          `${result.pageCount} pag.`,
           formatBytes(result.sizeBytes),
         ];
         if (result.ocrApplied) suffixParts.push('OCR');
@@ -352,26 +437,26 @@ export function App() {
         onClearAll={handleClearAll}
       />
 
-      <main className="flex-1 w-full max-w-2xl mx-auto px-4 pt-4 pb-dock-clearance space-y-5">
-        {/* Feedback Toast */}
+      <main className="flex-1 w-full max-w-2xl mx-auto px-4 pt-4 pb-dock-clearance space-y-4">
         {toast && (
           <div
             role="status"
             aria-live="polite"
-            className="px-3.5 py-2.5 rounded-2xl text-[13px] font-medium flex items-center gap-2.5 shadow-sm"
+            className="px-3.5 py-2.5 rounded-md border text-[13px] font-medium flex items-center gap-2.5"
             style={{
-              backgroundColor:
+              backgroundColor: 'var(--bg-surface)',
+              borderColor:
                 toast.kind === 'error'
-                  ? 'var(--danger-soft)'
+                  ? 'var(--danger)'
                   : toast.kind === 'success'
-                    ? 'var(--success-soft)'
-                    : 'var(--accent-soft)',
+                    ? 'var(--success)'
+                    : 'var(--border-strong)',
               color:
                 toast.kind === 'error'
                   ? 'var(--danger)'
                   : toast.kind === 'success'
                     ? 'var(--success)'
-                    : 'var(--accent)',
+                    : 'var(--text-primary)',
             }}
           >
             {toast.kind === 'error' ? (
@@ -379,74 +464,78 @@ export function App() {
             ) : toast.kind === 'success' ? (
               <CheckCircle2 className="w-4 h-4 shrink-0" />
             ) : (
-              <Sparkles className="w-4 h-4 shrink-0" />
+              <Info className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
             )}
             <span className="flex-1">{toast.message}</span>
           </div>
         )}
 
-        {/* Active Import Spinner Banner */}
         {isImporting && (
           <div
-            className="surface-card px-4 py-3 rounded-2xl flex items-center gap-3 text-[13px] font-medium"
+            className="surface-card px-3.5 py-2.5 rounded-md flex items-center gap-2.5 font-mono-index text-[12px]"
             role="status"
           >
             <Loader2
               className="w-4 h-4 animate-spin shrink-0"
               style={{ color: 'var(--accent)' }}
             />
-            <span className="truncate">{importStatus || 'Elaborazione immagini...'}</span>
+            <span className="truncate">{importStatus || 'Importazione lotto immagini...'}</span>
           </div>
         )}
 
-        {/* 1-Tap Presets Strip */}
         <PresetStrip activePreset={config.preset} onSelectPreset={handleSelectPreset} />
 
-        {/* Active Configuration Summary Pills */}
+        {/* Quiet archival configuration ledger */}
         {photos.length > 0 && (
-          <div className="flex items-center gap-1.5 flex-wrap text-[12px]">
-            <span
-              className="px-2.5 py-1 rounded-full font-semibold"
-              style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
-            >
-              {config.format === 'fit' ? 'Adatta foto' : config.format.toUpperCase()} ·{' '}
-              {config.format === 'fit' ? '1/pag' : `${config.photosPerPage}/pag`}
+          <div
+            className="flex items-center gap-2 flex-wrap font-mono-index text-[10px] uppercase tracking-wider px-2.5 py-1.5 rounded-sm border"
+            style={{
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span>
+              {config.format === 'fit' ? 'ADATTA' : config.format.toUpperCase()} ·{' '}
+              {config.format === 'fit' ? '1/PAG' : `${config.photosPerPage}/PAG`}
             </span>
-            <span
-              className="px-2.5 py-1 rounded-full font-medium"
-              style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-            >
-              Margini {config.marginMm} mm
-            </span>
+            <span>·</span>
+            <span>MARG. {config.marginMm}MM</span>
+            <span>·</span>
+            <span>MAX {config.maxLongEdge}PX</span>
             {config.maxSizeBudgetMb && (
-              <span
-                className="px-2.5 py-1 rounded-full font-semibold"
-                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-              >
-                Max {config.maxSizeBudgetMb} MB
-              </span>
+              <>
+                <span>·</span>
+                <span style={{ color: 'var(--accent)' }}>
+                  LIMITE {config.maxSizeBudgetMb >= 1024 ? '1 GB' : `${config.maxSizeBudgetMb} MB`}
+                </span>
+              </>
             )}
             {config.ocr.enabled && (
-              <span
-                className="px-2.5 py-1 rounded-full font-semibold"
-                style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)' }}
-              >
-                OCR {config.ocr.language.toUpperCase()}
-              </span>
+              <>
+                <span>·</span>
+                <span style={{ color: 'var(--success)' }}>OCR {config.ocr.language.toUpperCase()}</span>
+              </>
             )}
           </div>
         )}
 
-        {/* Main Workspace: Empty State OR Sortable Photo Grid */}
         {photos.length === 0 ? (
           <EmptyState
             onOpenCamera={() => cameraInputRef.current?.click()}
             onOpenGallery={() => galleryInputRef.current?.click()}
+            onOpenSplitter={() => setIsSplitOpen(true)}
           />
         ) : (
           <PhotoGrid
             photos={photos}
-            onReorder={setPhotos}
+            chapters={activeChapters}
+            isAnalyzingOrder={isAnalyzingOrder}
+            analysisStatus={analysisStatus}
+            canUndoOrder={previousOrderIds !== null}
+            onReorder={handleReorderManual}
+            onAutoOrder={handleAutoOrder}
+            onUndoOrder={handleUndoOrder}
+            onOpenSplitter={() => setIsSplitOpen(true)}
             onEdit={(photo) => setEditingPhotoId(photo.id)}
             onRotate={handleRotatePhoto}
             onRemove={handleRemovePhoto}
@@ -460,6 +549,7 @@ export function App() {
         exportProgress={exportProgress}
         onCameraFiles={handleImportFiles}
         onGalleryFiles={handleImportFiles}
+        onOpenSplitter={() => setIsSplitOpen(true)}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenPreview={() => setIsPreviewOpen(true)}
         onExportPdf={handleExportPdf}
@@ -489,6 +579,15 @@ export function App() {
         config={config}
         estimatedSizeBytes={estimatedSizeBytes}
         onClose={() => setIsPreviewOpen(false)}
+      />
+
+      <SplitPdfSheet
+        isOpen={isSplitOpen}
+        photos={photos}
+        detectedChapters={activeChapters}
+        config={config}
+        onClose={() => setIsSplitOpen(false)}
+        onNotify={showToast}
       />
 
       <ExportReadySheet

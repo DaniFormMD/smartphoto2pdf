@@ -26,17 +26,17 @@ export default defineConfig({
       ],
       manifest: {
         id: basePath,
-        name: 'SmartPhoto2PDF',
-        short_name: 'Photo2PDF',
+        name: 'PDF MST',
+        short_name: 'PDF MST',
         description:
-          'Converti foto dalla galleria o fotocamera in documenti PDF intelligenti e leggeri, 100% on-device e offline.',
+          'Studio mobile 100% on-device e offline per creare, riordinare automaticamente e tagliare PDF fino a 1 GB.',
         lang: 'it',
         start_url: basePath,
         scope: basePath,
         display: 'standalone',
         orientation: 'any',
-        theme_color: '#1D5CE5',
-        background_color: '#F3F5F8',
+        theme_color: '#181715',
+        background_color: '#F2EFE9',
         categories: ['productivity', 'utilities', 'photo'],
         icons: [
           {

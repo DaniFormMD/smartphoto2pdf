@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Lock, Sparkles, X } from 'lucide-react';
+import { BookOpen, Lock, X } from 'lucide-react';
 import { getEffectivePhotoDimensions } from '../lib/imagePipeline';
 import { formatBytes } from '../lib/memoryGuard';
 import {
@@ -53,42 +53,53 @@ export function PreviewSheet({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[88dvh] rounded-t-3xl flex flex-col overflow-hidden">
+      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[88dvh] rounded-t-xl flex flex-col overflow-hidden">
         <div className="px-4 pt-2.5 pb-3 border-b" style={{ borderColor: 'var(--border-hairline)' }}>
           <div
-            className="w-10 h-1 rounded-full mx-auto mb-2.5"
-            style={{ backgroundColor: 'var(--border-hairline)' }}
+            className="w-10 h-1 mx-auto mb-2.5"
+            style={{ backgroundColor: 'var(--border-strong)' }}
             aria-hidden="true"
           />
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-[17px] font-bold tracking-tight">Anteprima Live PDF</h2>
-              <div className="flex items-center gap-2 mt-0.5 text-[12px] flex-wrap" style={{ color: 'var(--text-secondary)' }}>
+              <h2 className="font-editorial text-[19px] font-bold tracking-tight">
+                Anteprima Impaginazione
+              </h2>
+              <div
+                className="flex items-center gap-2 mt-0.5 font-mono-index text-[11px] flex-wrap"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 <span>
-                  {totalPages} {totalPages === 1 ? 'pagina' : 'pagine'}
+                  {totalPages} {totalPages === 1 ? 'PAG' : 'PAG'}
                 </span>
                 <span>·</span>
                 <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  Stima ~{formatBytes(estimatedSizeBytes)}
+                  ~{formatBytes(estimatedSizeBytes)}
                 </span>
                 {config.maxSizeBudgetMb && (
                   <span
-                    className="px-1.5 py-0.5 rounded-md text-[11px] font-semibold"
+                    className="px-1.5 py-0.5 rounded-sm text-[10px] font-semibold"
                     style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                   >
-                    Max {config.maxSizeBudgetMb} MB
+                    MAX {config.maxSizeBudgetMb >= 1024 ? '1 GB' : `${config.maxSizeBudgetMb} MB`}
                   </span>
                 )}
                 {config.ocr.enabled && (
-                  <span className="inline-flex items-center gap-0.5 font-semibold" style={{ color: 'var(--success)' }}>
-                    <Sparkles className="w-3 h-3" />
+                  <span
+                    className="inline-flex items-center gap-0.5 font-semibold"
+                    style={{ color: 'var(--success)' }}
+                  >
+                    <BookOpen className="w-3 h-3" />
                     OCR
                   </span>
                 )}
                 {config.encryption.enabled && config.encryption.userPassword && (
-                  <span className="inline-flex items-center gap-0.5 font-semibold" style={{ color: 'var(--accent)' }}>
+                  <span
+                    className="inline-flex items-center gap-0.5 font-semibold"
+                    style={{ color: 'var(--accent)' }}
+                  >
                     <Lock className="w-3 h-3" />
-                    Protetto
+                    PASS
                   </span>
                 )}
               </div>
@@ -98,7 +109,7 @@ export function PreviewSheet({
               id="btn-preview-close"
               type="button"
               onClick={onClose}
-              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center active:scale-95 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] rounded-md flex items-center justify-center cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
               aria-label="Chiudi anteprima"
             >
@@ -130,35 +141,37 @@ export function PreviewSheet({
 
             return (
               <div key={`preview-page-${pIdx}`} className="flex flex-col items-center gap-2">
-                <div className="w-full max-w-[360px] flex items-center justify-between text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                <div
+                  className="w-full max-w-[360px] flex items-center justify-between font-mono-index text-[11px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
                   <span className="font-semibold">
                     Pagina {pIdx + 1} di {totalPages}
                   </span>
-                  <span className="tabular-nums">
+                  <span>
                     {Math.round(pageDims.width)}×{Math.round(pageDims.height)} pt ·{' '}
-                    {pageDims.isLandscape ? 'Orizzontale' : 'Verticale'}
+                    {pageDims.isLandscape ? 'Oriz.' : 'Vert.'}
                   </span>
                 </div>
 
-                {/* Scaled Page Sheet */}
                 <div
-                  className="relative w-full max-w-[360px] rounded-lg overflow-hidden shadow-lg border border-black/15"
+                  className="relative w-full max-w-[360px] rounded-sm overflow-hidden border"
                   style={{
                     aspectRatio: `${pageDims.width} / ${pageDims.height}`,
                     backgroundColor: config.backgroundColor,
+                    borderColor: 'var(--border-strong)',
+                    boxShadow: 'var(--shadow-folio)',
                   }}
                 >
-                  {/* Header */}
                   {headerText && (
                     <div
                       className="absolute inset-x-2 top-1.5 text-center text-[9px] truncate pointer-events-none"
-                      style={{ color: '#64748B' }}
+                      style={{ color: '#6E685F' }}
                     >
                       {headerText}
                     </div>
                   )}
 
-                  {/* Content Grid */}
                   <div
                     className="absolute inset-0 grid gap-1.5"
                     style={{
@@ -179,6 +192,7 @@ export function PreviewSheet({
                           <img
                             src={photo.thumbnailUrl}
                             alt={photo.name}
+                            loading="lazy"
                             className="max-w-full max-h-full object-contain"
                             style={{
                               transform: `rotate(${photo.rotation}deg)`,
@@ -187,7 +201,7 @@ export function PreviewSheet({
                           />
                         </div>
                         {config.showExifCaption && photo.exifDate && (
-                          <span className="text-[8px] mt-0.5 truncate" style={{ color: '#64748B' }}>
+                          <span className="text-[8px] mt-0.5 truncate" style={{ color: '#6E685F' }}>
                             {photo.exifDate}
                           </span>
                         )}
@@ -195,14 +209,13 @@ export function PreviewSheet({
                     ))}
                   </div>
 
-                  {/* Watermark Overlay */}
                   {config.watermark.enabled && config.watermark.text.trim() && (
                     <div
                       className="absolute inset-0 flex items-center justify-center pointer-events-none select-none overflow-hidden"
                       aria-hidden="true"
                     >
                       <span
-                        className="font-extrabold tracking-widest uppercase text-slate-500 text-center whitespace-nowrap"
+                        className="font-bold tracking-widest uppercase text-[#6E685F] text-center whitespace-nowrap"
                         style={{
                           fontSize: 'clamp(16px, 5vw, 28px)',
                           opacity: config.watermark.opacity,
@@ -214,11 +227,10 @@ export function PreviewSheet({
                     </div>
                   )}
 
-                  {/* Footer */}
                   {footerText && (
                     <div
                       className="absolute inset-x-2 bottom-1 text-center text-[9px] truncate pointer-events-none"
-                      style={{ color: '#64748B' }}
+                      style={{ color: '#6E685F' }}
                     >
                       {footerText}
                     </div>

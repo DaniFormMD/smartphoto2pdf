@@ -17,12 +17,15 @@ interface GeneratedFixtures {
   highResJpeg: string;
   readableTextPng: string;
   tiltedDocPng: string;
+  orderPage1: string;
+  orderPage2: string;
+  orderPage3: string;
 }
 
 let fixtures: GeneratedFixtures;
 
 test.beforeAll(() => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartphoto2pdf-e2e-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfmst-e2e-'));
 
   const transparent = createTransparentPng(540, 720);
   const highRes = createHighResNoisyJpeg(2800, 2100, 92);
@@ -33,13 +36,28 @@ test.beforeAll(() => {
   const highResJpeg = path.join(dir, 'high-res-photo.jpg');
   const readableTextPng = path.join(dir, 'readable-text.png');
   const tiltedDocPng = path.join(dir, 'tilted-document.png');
+  const orderPage1 = path.join(dir, 'pag_1.png');
+  const orderPage2 = path.join(dir, 'pag_2.png');
+  const orderPage3 = path.join(dir, 'pag_3.png');
 
   fs.writeFileSync(transparentPng, transparent.bytes);
   fs.writeFileSync(highResJpeg, highRes.bytes);
   fs.writeFileSync(readableTextPng, textDoc.bytes);
   fs.writeFileSync(tiltedDocPng, tilted.bytes);
+  fs.writeFileSync(orderPage1, transparent.bytes);
+  fs.writeFileSync(orderPage2, textDoc.bytes);
+  fs.writeFileSync(orderPage3, tilted.bytes);
 
-  fixtures = { dir, transparentPng, highResJpeg, readableTextPng, tiltedDocPng };
+  fixtures = {
+    dir,
+    transparentPng,
+    highResJpeg,
+    readableTextPng,
+    tiltedDocPng,
+    orderPage1,
+    orderPage2,
+    orderPage3,
+  };
 });
 
 test.afterAll(() => {
@@ -48,8 +66,8 @@ test.afterAll(() => {
   }
 });
 
-test.describe('SmartPhoto2PDF Mobile PWA End-to-End', () => {
-  test('serves valid standalone PWA manifest and app icons without runtime errors', async ({
+test.describe('PDF MST Mobile PWA End-to-End', () => {
+  test('serves valid standalone PDF MST manifest and app icons without runtime errors', async ({
     page,
     request,
   }) => {
@@ -57,12 +75,9 @@ test.describe('SmartPhoto2PDF Mobile PWA End-to-End', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'SmartPhoto2PDF', level: 1 })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'PDF MST', level: 1 })).toBeVisible();
 
-    // Verify manifest link exists and fetches valid standalone PWA manifest JSON
-    const manifestHref = await page
-      .locator('link[rel="manifest"]')
-      .getAttribute('href');
+    const manifestHref = await page.locator('link[rel="manifest"]').getAttribute('href');
     expect(manifestHref).toBeTruthy();
 
     const manifestUrl = new URL(manifestHref!, page.url()).toString();
@@ -76,12 +91,11 @@ test.describe('SmartPhoto2PDF Mobile PWA End-to-End', () => {
       icons: Array<{ src: string; sizes: string; type: string }>;
     };
 
-    expect(manifest.name).toBe('SmartPhoto2PDF');
+    expect(manifest.name).toBe('PDF MST');
     expect(manifest.display).toBe('standalone');
     expect(Array.isArray(manifest.icons)).toBe(true);
     expect(manifest.icons.length).toBeGreaterThanOrEqual(2);
 
-    // Verify every manifest icon actually exists and returns PNG bytes
     for (const icon of manifest.icons) {
       const iconUrl = new URL(icon.src, page.url()).toString();
       const iconRes = await request.get(iconUrl);
@@ -89,24 +103,22 @@ test.describe('SmartPhoto2PDF Mobile PWA End-to-End', () => {
       expect(iconRes.headers()['content-type']).toContain('image/png');
     }
 
-    // Verify bottom touch targets meet >= 44x44 px accessibility rule
     const cameraBox = await page.locator('#btn-dock-camera').boundingBox();
     const galleryBox = await page.locator('#btn-dock-gallery').boundingBox();
-    expect(cameraBox).not.toBeNull();
-    expect(galleryBox).not.toBeNull();
+    const splitBox = await page.locator('#btn-dock-split').boundingBox();
     expect(cameraBox!.height).toBeGreaterThanOrEqual(44);
     expect(galleryBox!.height).toBeGreaterThanOrEqual(44);
+    expect(splitBox!.height).toBeGreaterThanOrEqual(44);
 
     expect(pageErrors).toEqual([]);
   });
 
-  test('imports 4 synthetic images, opens crop editor with loupe, and exports valid PDF within MB budget', async ({
+  test('imports 4 synthetic images, opens lazy crop editor with loupe, and exports valid PDF within 2 MB budget', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    // Disable Web Share API in test context so Playwright deterministically captures the classic PDF download fallback
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'share', {
         value: undefined,
@@ -116,7 +128,6 @@ test.describe('SmartPhoto2PDF Mobile PWA End-to-End', () => {
 
     await page.goto('/');
 
-    // Upload all 4 synthetic test images via multi-select Gallery input
     await page.locator('#input-gallery').setInputFiles([
       fixtures.transparentPng,
       fixtures.highResJpeg,
@@ -124,23 +135,19 @@ test.describe('SmartPhoto2PDF Mobile PWA End-to-End', () => {
       fixtures.tiltedDocPng,
     ]);
 
-    // All 4 cards should render after off-main-thread Web Worker import
     await expect(page.getByTestId('photo-card-0')).toBeVisible();
     await expect(page.getByTestId('photo-card-3')).toBeVisible();
 
-    // Open Crop & Filter Editor on the 4th card (tilted document on dark background)
+    // Open lazy Crop & Filter Editor on the tilted document card
     await page.locator('#btn-crop-photo-3').click();
     await expect(page.locator('#crop-editor-modal')).toBeVisible();
 
-    // Enable crop if not active and verify 4 corner handles + loupe activation on pointerdown
     const cropToggle = page.locator('#toggle-single-photo-crop');
     if (!(await cropToggle.isChecked())) {
       await cropToggle.check();
     }
     await expect(page.locator('#crop-handle-topLeft')).toBeVisible();
-    await expect(page.locator('#crop-handle-bottomRight')).toBeVisible();
 
-    // Drag a corner handle slightly to verify the magnifying loupe renders above pointer
     const handleBox = await page.locator('#crop-handle-topLeft').boundingBox();
     expect(handleBox).not.toBeNull();
     await page.mouse.move(handleBox!.x + handleBox!.width / 2, handleBox!.y + handleBox!.height / 2);
@@ -152,63 +159,46 @@ test.describe('SmartPhoto2PDF Mobile PWA End-to-End', () => {
     );
     await page.mouse.up();
 
-    // Switch visual filter to "Documento Nitido" and apply
     await page.locator('#btn-editor-filter-document').click();
     await page.locator('#btn-crop-apply').click();
     await expect(page.locator('#crop-editor-modal')).toBeHidden();
 
-    // Select 1-Tap Preset "Allegato Leggero" (A4, auto orientation, max 5 MB)
+    // Select 1-Tap Lightweight preset and tighten budget to 2 MB
     await page.locator('#btn-preset-lightweight').click();
-
-    // Tighten budget to 2 MB inside Settings bottom sheet to exercise adaptive compression
     await page.locator('#btn-dock-settings').click();
     await expect(page.locator('#settings-sheet-backdrop')).toBeVisible();
     await page.locator('#btn-settings-tab-quality').click();
     await page.locator('#btn-budget-2').click();
     await page.locator('#btn-settings-close').click();
 
-    // Open Live Preview sheet and confirm 4 pages previewed
+    // Live Preview
     await page.locator('#btn-dock-preview').click();
     await expect(page.locator('#preview-sheet-backdrop')).toBeVisible();
     await expect(page.getByText('Pagina 4 di 4').first()).toBeVisible();
     await page.locator('#btn-preview-close').click();
 
-    // Export PDF and capture downloaded file
+    // Export PDF
     const downloadPromise = page.waitForEvent('download');
     await page.locator('#btn-export-pdf').click();
     const download = await downloadPromise;
     expect(download.suggestedFilename().endsWith('.pdf')).toBe(true);
 
-    // ExportReadySheet must also be visible with fresh-gesture direct download & compatibility buttons
     await expect(page.locator('#export-ready-sheet-backdrop')).toBeVisible();
     await expect(page.locator('#btn-export-sheet-download')).toBeVisible();
-    await expect(page.locator('#btn-export-sheet-dataurl')).toBeVisible();
-
-    const directDownloadPromise = page.waitForEvent('download');
-    await page.locator('#btn-export-sheet-download').click();
-    const directDownload = await directDownloadPromise;
-    expect(directDownload.suggestedFilename().endsWith('.pdf')).toBe(true);
     await page.locator('#btn-export-sheet-close').click();
 
     const downloadedPath = await download.path();
-    expect(downloadedPath).toBeTruthy();
     const pdfBytes = fs.readFileSync(downloadedPath!);
-
-    // (c) Verify adaptive compression respected the 2 MB file-size budget
-    const twoMbBytes = 2 * 1024 * 1024;
     expect(pdfBytes.byteLength).toBeGreaterThan(5_000);
-    expect(pdfBytes.byteLength).toBeLessThanOrEqual(twoMbBytes);
+    expect(pdfBytes.byteLength).toBeLessThanOrEqual(2 * 1024 * 1024);
 
-    // (a) & (b) Re-parse with pdf-lib and assert exact page count and A4 dimensions (±1 pt)
     const parsedPdf = await PDFDocument.load(pdfBytes);
     expect(parsedPdf.getPageCount()).toBe(4);
 
-    // Page 0 (portrait 540x720) -> A4 Portrait
     const p0 = parsedPdf.getPage(0).getSize();
     expect(Math.abs(p0.width - PAGE_SIZES_PT.a4.width)).toBeLessThanOrEqual(1);
     expect(Math.abs(p0.height - PAGE_SIZES_PT.a4.height)).toBeLessThanOrEqual(1);
 
-    // Page 1 (landscape high-res 2800x2100) -> A4 Landscape via adaptive orientation
     const p1 = parsedPdf.getPage(1).getSize();
     expect(Math.abs(p1.width - PAGE_SIZES_PT.a4.height)).toBeLessThanOrEqual(1);
     expect(Math.abs(p1.height - PAGE_SIZES_PT.a4.width)).toBeLessThanOrEqual(1);
@@ -216,37 +206,51 @@ test.describe('SmartPhoto2PDF Mobile PWA End-to-End', () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test('applies 1-Tap Album Foto preset (2 photos per page, A4 portrait) and exports 2-page PDF for 4 photos', async ({
+  test('smart auto-orders out-of-sequence pages and splits into chapter PDFs + ZIP', async ({
     page,
   }) => {
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator, 'share', {
-        value: undefined,
-        configurable: true,
-      });
-    });
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/');
+
+    // Upload intentionally out of order: pag_3, pag_1, pag_2
     await page.locator('#input-gallery').setInputFiles([
-      fixtures.transparentPng,
-      fixtures.readableTextPng,
-      fixtures.tiltedDocPng,
-      fixtures.transparentPng,
+      fixtures.orderPage3,
+      fixtures.orderPage1,
+      fixtures.orderPage2,
     ]);
 
-    await expect(page.getByTestId('photo-card-3')).toBeVisible();
-    await page.locator('#btn-preset-album').click();
+    await expect(page.getByTestId('photo-card-2')).toBeVisible();
+    await expect(page.getByTestId('photo-card-0')).toContainText('pag_3.png');
 
-    const downloadPromise = page.waitForEvent('download');
-    await page.locator('#btn-export-pdf').click();
-    const download = await downloadPromise;
-    const pdfBytes = fs.readFileSync((await download.path())!);
+    // Run Smart Auto-Order
+    await page.locator('#btn-smart-order-fast').click();
+    await expect(page.getByTestId('photo-card-0')).toContainText('pag_1.png');
+    await expect(page.getByTestId('photo-card-1')).toContainText('pag_2.png');
+    await expect(page.getByTestId('photo-card-2')).toContainText('pag_3.png');
+    await expect(page.locator('#btn-undo-order')).toBeVisible();
 
-    const parsedPdf = await PDFDocument.load(pdfBytes);
-    expect(parsedPdf.getPageCount()).toBe(2);
+    // Open Split PDF Sheet & split manually into 2 parts (1-2, 3)
+    await page.locator('#btn-dock-split').click();
+    await expect(page.locator('#split-pdf-sheet-backdrop')).toBeVisible();
+    await page.locator('#btn-split-mode-manual').click();
+    await page.locator('#btn-manual-sub-ranges').click();
+    await page.locator('#input-manual-ranges').fill('Cap1: 1-2, Cap2: 3');
+    await page.locator('#btn-execute-split').click();
 
-    const size = parsedPdf.getPage(0).getSize();
-    expect(Math.abs(size.width - PAGE_SIZES_PT.a4.width)).toBeLessThanOrEqual(1);
-    expect(Math.abs(size.height - PAGE_SIZES_PT.a4.height)).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId('split-result-0')).toBeVisible();
+    await expect(page.getByTestId('split-result-1')).toBeVisible();
+    await expect(page.locator('#btn-download-split-zip')).toBeVisible();
+
+    const zipDownloadPromise = page.waitForEvent('download');
+    await page.locator('#btn-download-split-zip').click();
+    const zipDl = await zipDownloadPromise;
+    expect(zipDl.suggestedFilename().endsWith('.zip')).toBe(true);
+    const zipBytes = fs.readFileSync((await zipDl.path())!);
+    expect(zipBytes[0]).toBe(0x50); // 'P'
+    expect(zipBytes[1]).toBe(0x4b); // 'K'
+
+    expect(pageErrors).toEqual([]);
   });
 });

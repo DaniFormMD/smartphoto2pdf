@@ -42,6 +42,25 @@ export interface OcrPageResult {
   language: OcrLanguage;
 }
 
+/**
+ * Compact visual & layout fingerprint computed at import time (~1 ms per image)
+ * for on-device context clustering, chapter detection, and cover-page heuristics.
+ */
+export interface PhotoVisualProfile {
+  /** 16-bin normalized color/luminance vector (length 48: 4x4 grid of RGB means in [0..1]) */
+  gridRgb: number[];
+  /** Global average brightness [0..1] */
+  meanBrightness: number;
+  /** Colorfulness / chroma variance [0..1] (low = document/page, high = photograph) */
+  colorfulness: number;
+  /** Edge / ink density estimate [0..1] */
+  edgeDensity: number;
+  /** Fraction of pixels that look like bright paper (> 0.78 luma, low chroma) */
+  paperRatio: number;
+  /** True when the image resembles a document / book page rather than a camera photo */
+  looksLikeDocument: boolean;
+}
+
 export interface PhotoItem {
   id: string;
   name: string;
@@ -54,10 +73,10 @@ export interface PhotoItem {
   width: number;
   height: number;
   sizeBytes: number;
-  /** Lightweight thumbnail ObjectURL for smooth mobile scrolling */
+  /** Lightweight thumbnail ObjectURL for smooth scrolling even with 200+ photos */
   thumbnailUrl: string;
-  /** Working resolution preview ObjectURL for crop/filter editor */
-  workingUrl: string;
+  /** Lazily generated only when opening the Crop Editor (null at rest to save mobile RAM) */
+  workingUrl: string | null;
   rotation: 0 | 90 | 180 | 270;
   cropEnabled: boolean;
   cropQuad: CropQuad;
@@ -65,7 +84,46 @@ export interface PhotoItem {
   detectedConfidence: number;
   filter: VisualFilter;
   exifDate: string | null;
+  /** Unix ms timestamp from EXIF DateTimeOriginal or file.lastModified */
+  exifTimestampMs: number | null;
+  /** Compact visual fingerprint for smart ordering & chapter/context detection */
+  visualProfile: PhotoVisualProfile | null;
+  /** Page number detected during Smart Analysis (e.g. from OCR header/footer or filename) */
+  detectedPageNumber?: number | null;
+  /** Chapter or section heading detected during Smart Analysis */
+  detectedChapterTitle?: string | null;
   ocrResult: OcrPageResult | null;
+}
+
+export interface ChapterSegment {
+  id: string;
+  title: string;
+  /** 1-based inclusive start page/item index */
+  startPage: number;
+  /** 1-based inclusive end page/item index */
+  endPage: number;
+  reason: string;
+}
+
+export interface SmartOrderResult {
+  orderedIds: string[];
+  chapters: ChapterSegment[];
+  strategy: 'ocr-page-numbers' | 'exif-chronological' | 'natural-filename' | 'visual-context';
+  summary: string;
+  detectedPageNumbers: Record<string, number | null>;
+  detectedChapterTitles: Record<string, string | null>;
+  changedOrder: boolean;
+}
+
+export interface SplitPartOutput {
+  id: string;
+  title: string;
+  fileName: string;
+  startPage: number;
+  endPage: number;
+  pageCount: number;
+  bytes: Uint8Array;
+  sizeBytes: number;
 }
 
 export interface WatermarkConfig {
@@ -108,9 +166,9 @@ export interface PdfConfig {
   metadata: PdfMetadataConfig;
   /** JPEG quality 0.30..0.98 */
   quality: number;
-  /** Max long edge in pixels (e.g. 2400) for mobile RAM safety */
+  /** Max long edge in pixels (1400..4096) */
   maxLongEdge: number;
-  /** Optional target max PDF size in MB (e.g. 2, 5, 10) */
+  /** Optional target max PDF size in MB (e.g. 2, 5, 10, 50, 250, 1024) */
   maxSizeBudgetMb: number | null;
   ocr: OcrConfig;
   encryption: EncryptionConfig;
