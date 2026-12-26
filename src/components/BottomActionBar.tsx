@@ -1,4 +1,14 @@
-import { Camera, Eye, FolderOpen, Loader2, Scissors, Share2, SlidersHorizontal } from 'lucide-react';
+import {
+  Camera,
+  Eye,
+  FolderOpen,
+  Loader2,
+  Scissors,
+  Share2,
+  SlidersHorizontal,
+  Wrench,
+} from 'lucide-react';
+import { UNIVERSAL_ACCEPT_ATTR } from '../lib/universalConverter';
 import type { ExportProgress } from '../types';
 
 interface BottomActionBarProps {
@@ -8,6 +18,7 @@ interface BottomActionBarProps {
   onCameraFiles: (files: FileList | null) => void;
   onGalleryFiles: (files: FileList | null) => void;
   onOpenSplitter: () => void;
+  onOpenTools: () => void;
   onOpenSettings: () => void;
   onOpenPreview: () => void;
   onExportPdf: () => void;
@@ -22,6 +33,7 @@ export function BottomActionBar({
   onCameraFiles,
   onGalleryFiles,
   onOpenSplitter,
+  onOpenTools,
   onOpenSettings,
   onOpenPreview,
   onExportPdf,
@@ -54,7 +66,7 @@ export function BottomActionBar({
         ref={galleryInputRef}
         id="input-gallery"
         type="file"
-        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
+        accept={UNIVERSAL_ACCEPT_ATTR}
         multiple
         className="sr-only"
         onChange={(e) => {
@@ -86,29 +98,48 @@ export function BottomActionBar({
         )}
 
         {photoCount > 0 && (
-          <button
-            id="btn-export-pdf"
-            type="button"
-            disabled={isExporting || isImporting}
-            onClick={onExportPdf}
-            className="w-full min-h-[48px] px-4 rounded-md font-bold text-[14px] tracking-wide flex items-center justify-center gap-2 active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-60"
-            style={{
-              backgroundColor: 'var(--accent)',
-              color: '#FAF8F4',
-            }}
-          >
-            {isExporting ? (
-              <>
-                <Loader2 className="w-[18px] h-[18px] animate-spin" />
-                Composizione PDF...
-              </>
-            ) : (
-              <>
-                <Share2 className="w-[18px] h-[18px]" />
-                Condividi / Salva PDF
-              </>
-            )}
-          </button>
+          <div className="flex items-stretch gap-1.5">
+            <button
+              id="btn-dock-preview"
+              type="button"
+              disabled={isExporting}
+              onClick={onOpenPreview}
+              className="min-h-[48px] px-3.5 rounded-md border font-semibold text-[13px] inline-flex items-center justify-center gap-1.5 active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-45 shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-primary)',
+              }}
+              aria-label="Anteprima PDF"
+            >
+              <Eye className="w-4 h-4" />
+              <span>Anteprima</span>
+            </button>
+
+            <button
+              id="btn-export-pdf"
+              type="button"
+              disabled={isExporting || isImporting}
+              onClick={onExportPdf}
+              className="flex-1 min-h-[48px] px-4 rounded-md font-bold text-[14px] tracking-wide flex items-center justify-center gap-2 active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-60"
+              style={{
+                backgroundColor: 'var(--accent)',
+                color: '#FAF8F4',
+              }}
+            >
+              {isExporting ? (
+                <>
+                  <Loader2 className="w-[18px] h-[18px] animate-spin" />
+                  Composizione PDF...
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-[18px] h-[18px]" />
+                  Condividi / Salva PDF
+                </>
+              )}
+            </button>
+          </div>
         )}
 
         <div className="grid grid-cols-5 gap-1.5">
@@ -141,7 +172,7 @@ export function BottomActionBar({
             }}
           >
             <FolderOpen className="w-[18px] h-[18px]" />
-            Galleria
+            File/Foto
           </button>
 
           <button
@@ -161,6 +192,22 @@ export function BottomActionBar({
           </button>
 
           <button
+            id="btn-dock-tools"
+            type="button"
+            disabled={isExporting}
+            onClick={onOpenTools}
+            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <Wrench className="w-[18px] h-[18px]" />
+            Strumenti
+          </button>
+
+          <button
             id="btn-dock-settings"
             type="button"
             disabled={isExporting}
@@ -174,22 +221,6 @@ export function BottomActionBar({
           >
             <SlidersHorizontal className="w-[18px] h-[18px]" />
             Opzioni
-          </button>
-
-          <button
-            id="btn-dock-preview"
-            type="button"
-            disabled={photoCount === 0 || isExporting}
-            onClick={onOpenPreview}
-            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-40"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-hairline)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <Eye className="w-[18px] h-[18px]" />
-            Anteprima
           </button>
         </div>
       </div>

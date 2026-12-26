@@ -1,31 +1,35 @@
 # PDF MST
 
-**PDF MST** è una **Progressive Web App (PWA) mobile-first 100% client-side (On-Device)** con estetica editoriale opaca (zero HDR, zero server remoti, privacy totale) progettata per convertire lotti estesi di foto in PDF fino a **1 GB**, riordinare automaticamente le pagine leggendo testo e contesto, e tagliare qualsiasi PDF per capitoli o manualmente direttamente dallo smartphone.
+**PDF MST** è uno **studio PDF completo mobile-first 100% client-side e offline (PWA)** dal design editoriale opaco (zero HDR, zero server remoti, privacy totale) progettato per fare tutto in un'unica app sullo smartphone senza dipendere da servizi esterni.
 
 **Live su GitHub Pages:** https://daniformmd.github.io/smartphoto2pdf/
 
 ---
 
-## Funzionalità Principali
+## Funzionalità Principali (Tutto in Un'Unica App)
 
-1. **Acquisizione Mobile, Lotti Estesi & Portata fino a 1 GB**
-   - Doppio ingresso rapido dalla barra inferiore: **Scatta** (`capture="environment"`) e **Galleria** (selezione multipla `JPG`, `JPEG`, `PNG`, `WEBP`, `HEIC/HEIF`).
-   - **Importazione a lotti salva-RAM:** genera solo miniature leggere al caricamento (le anteprime HD dell'editor vengono create on-demand e revocate alla chiusura), consentendo di gestire grandi volumi di immagini senza bloccare Safari iOS o Android Chrome.
-   - **Streaming pagina-per-pagina in `pdf-lib`:** elabora e incorpora ogni pagina rilasciando subito i buffer temporanei, con risoluzioni fino a **4096 px** e budget di peso configurabili (**2 / 5 / 10 / 50 / 250 MB / 1 GB / Libero**).
+1. **Scrivi come vuoi il PDF (Comandi in Linguaggio Naturale On-Device)**
+   - Barra comandi in italiano/inglese: scrivi direttamente cosa vuoi (es. *"A4 orizzontale senza bordi, 2 foto per pagina, bianco e nero, max 2 MB, titolo Fatture, filigrana BOZZA, copertina Bilancio, ordina per pagina"*) e PDF MST configura, riordina ed esporta automaticamente in 1 tap (con pulsante **Annulla**).
 
-2. **Riordino Intelligente Automatico (100% On-Device)**
-   - **Ordina Auto (Rapido):** analizza metadati EXIF (timestamp di scatto), sequenze numeriche naturali dei nomi file (`pag_2` prima di `pag_10`) e impronte visive (continuità scena/documento).
-   - **Leggi Pag. (OCR):** legge i numeri di pagina (`Pagina 3`, `3 / 12`, `- 4 -`) e i titoli di capitolo (`Capitolo 1`, `Sezione II`, `Appendice`) direttamente dalle immagini tramite `tesseract.js` locale, riordinando automaticamente e raggruppando i capitoli con pulsante **Ripristina** (Undo).
+2. **Convertitore Universale (15+ Formati 100% On-Device)**
+   - **Immagini:** `JPG`, `JPEG`, `PNG`, `WEBP`, `HEIC/HEIF`, `AVIF`, `BMP`, `GIF`, `ICO`, `SVG`.
+   - **Documenti & Tabelle:** **Word `.docx`**, **Excel `.xlsx`**, **CSV / TSV** (incluso `;` italiano), **Markdown `.md`**, **HTML**, **TXT / JSON / XML / LOG** — impaginati automaticamente su fogli editoriali ad alta risoluzione mescolabili con le foto.
+   - **PDF esistenti (`.pdf`):** caricabili direttamente per **Unisci**, **Modifica**, **Taglia**, **Firma** o **Proteggi con password**.
 
-3. **Taglia PDF (Per Capitoli / Contesto & Manuale)**
-   - Funziona sia **sulle foto caricate** sia su **qualsiasi file `.pdf` esistente** caricato dal dispositivo (taglio lossless con `pdf-lib` `copyPages`).
-   - **Modalità Automatica (Capitoli / Contesto):** rileva i capitoli tramite titoli OCR, ripartenze di numerazione, stacchi temporali EXIF, cambi di contesto visivo Documento/Foto oppure segnalibri nativi `/Outlines` e cambi di orientamento nei PDF esistenti.
-   - **Modalità Manuale:** forbici visive 1-tap tra le pagine, sintassi a intervalli (`Intro: 1-3, Corpo: 4-8`) oppure divisione ogni N pagine.
-   - Esportazione dei singoli capitoli PDF + pacchetto **Scarica tutti (.zip)** generato interamente lato client (`src/lib/miniZip.ts`).
+3. **Adattamento Immagini Anti-Bordi & Alta Portata fino a 1 GB**
+   - Modalità **Anti-Bordi** (predefinita), **Riempi 100% (0 mm con clipping vettoriale `pdf-lib`)** o **Intera** per eliminare le fasce bianche inutili su smartphone preservando screenshot lunghi.
+   - Auto-crop a 4 angoli rifinito verso l'interno per eliminare i bordi scuri del tavolo, editor touch con **lente d'ingrandimento (loupe)** e 4 profili stampa.
+   - Importazione a blocchi salva-RAM + streaming pagina-per-pagina in `pdf-lib` (risoluzioni fino a **4096 px**, budget peso fino a **1 GB**).
 
-4. **Motore Scansione, Filtri Stampa, OCR & Sicurezza**
-   - Auto-crop a 4 angoli con omografia prospettica pure-TS, editor touch con **lente d'ingrandimento (loupe)** e 4 profili visivi (*Originale*, *Documento Nitido*, *B&N Stampa*, *Foto Bilanciata*).
-   - Formati **A4 / Letter / A5 / Adatta**, griglie **1 / 2 / 4 foto per pagina**, intestazione/piè di pagina con `{pagina}`, `{totale}`, `{data}`, filigrana, metadati PDF, OCR locale on-demand (`ita`/`eng`) e cifratura password client-side RC4-128 (`@pdfsmaller/pdf-encrypt-lite`).
+4. **Riordino Intelligente & Taglia PDF (Capitoli / Contesto & Manuale)**
+   - **Ordina Auto** (EXIF, sequenze numeriche naturali, impronta visiva) e **Leggi Pag. (OCR)** per numeri pagina e titoli capitolo.
+   - **Taglia PDF** sia sulle foto caricate sia su PDF esistenti (capitoli/segnalibri `/Outlines`, forbici visive, intervalli liberi, ogni N pagine) con pacchetto **`.zip`** client-side.
+
+5. **Strumenti Studio Integrati (Unisci · Modifica · Firma · Copertina · Note · Estrai)**
+   - **Unisci PDF** lossless (`pdf-lib`), **Modifica PDF esistenti** (elimina/ruota pagine, numerazione, filigrana, firma, password RC4-128).
+   - **Firma Autografa Touch** (inchiostro nero, blu notarile o timbro rosso, salvata in locale).
+   - **Copertina Editoriale** & **Crea Pagina Nota/Testo** direttamente in app.
+   - **Estrai Testo (OCR Copiabile)** & **Converti Foto in JPG / PNG / WEBP** (anche in `.zip`).
 
 ---
 
@@ -34,16 +38,9 @@
 ```bash
 npm install
 npm run dev         # Server HTTPS locale per LAN Wi-Fi
-npm run typecheck   # Verifica TypeScript strict
 npm run lint        # Analisi statica oxlint
+npm run typecheck   # Verifica TypeScript strict
 npm run build       # Genera icone PNG + build PWA di produzione
-npm test            # Suite Vitest (image pipeline, PDF engine, smart order, splitter, ZIP)
+npm test            # Suite Vitest (image pipeline, PDF engine, smart order, splitter, universal converter, toolkit)
 npm run test:e2e    # Suite Playwright mobile (Pixel 7 e iPhone 14)
 ```
-
----
-
-## Installazione sulla Schermata Home
-
-- **iPhone (Safari):** apri https://daniformmd.github.io/smartphoto2pdf/ in **Safari** → **Condividi** → **Aggiungi alla schermata Home**.
-- **Android (Chrome):** apri https://daniformmd.github.io/smartphoto2pdf/ in **Chrome** → **Installa** (o menu `⋮` → **Installa app**).

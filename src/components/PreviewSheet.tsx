@@ -183,30 +183,46 @@ export function PreviewSheet({
                       gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
                     }}
                   >
-                    {group.map((photo) => (
-                      <div
-                        key={photo.id}
-                        className="w-full h-full flex flex-col items-center justify-center overflow-hidden"
-                      >
-                        <div className="flex-1 min-h-0 w-full flex items-center justify-center">
-                          <img
-                            src={photo.thumbnailUrl}
-                            alt={photo.name}
-                            loading="lazy"
-                            className="max-w-full max-h-full object-contain"
-                            style={{
-                              transform: `rotate(${photo.rotation}deg)`,
-                              filter: FILTER_CSS[photo.filter],
-                            }}
-                          />
+                    {group.map((photo) => {
+                      const eff = getEffectivePhotoDimensions(photo);
+                      const cellW = pageDims.width / cols;
+                      const cellH = pageDims.height / rows;
+                      const imgAspect = eff.width / Math.max(1, eff.height);
+                      const cellAspect = cellW / Math.max(1, cellH);
+                      const delta = Math.max(imgAspect / cellAspect, cellAspect / imgAspect);
+                      const useCover =
+                        config.imageFit === 'fill' ||
+                        (config.imageFit === 'smart' && delta <= 1.28);
+
+                      return (
+                        <div
+                          key={photo.id}
+                          className="w-full h-full flex flex-col items-center justify-center overflow-hidden"
+                        >
+                          <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
+                            <img
+                              src={photo.thumbnailUrl}
+                              alt={photo.name}
+                              loading="lazy"
+                              className={
+                                useCover
+                                  ? 'w-full h-full object-cover'
+                                  : 'max-w-full max-h-full object-contain'
+                              }
+                              style={{
+                                transform: `rotate(${photo.rotation}deg)`,
+                                filter: FILTER_CSS[photo.filter],
+                              }}
+                            />
+                          </div>
+                          {config.showExifCaption && photo.exifDate && (
+                            <span className="text-[8px] mt-0.5 truncate" style={{ color: '#6E685F' }}>
+                              {photo.exifDate}
+                            </span>
+                          )}
                         </div>
-                        {config.showExifCaption && photo.exifDate && (
-                          <span className="text-[8px] mt-0.5 truncate" style={{ color: '#6E685F' }}>
-                            {photo.exifDate}
-                          </span>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {config.watermark.enabled && config.watermark.text.trim() && (

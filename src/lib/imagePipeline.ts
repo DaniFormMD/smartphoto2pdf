@@ -4,6 +4,7 @@ import {
   type DocumentDetectionResult,
   type PhotoItem,
   type PhotoVisualProfile,
+  type SourceFileKind,
   type VisualFilter,
 } from '../types';
 import {
@@ -16,6 +17,7 @@ import {
   warpPerspective,
   type RgbaBuffer,
 } from './documentDetector';
+import { classifyUploadedFile, convertAnyFileToPageFiles } from './universalConverter';
 import {
   computeSafeDimensions,
   createTrackedObjectUrl,
@@ -556,6 +558,8 @@ export async function importPhotoFile(
     maxLongEdge?: number;
     defaultFilter?: VisualFilter;
     autoEnableCrop?: boolean;
+    sourceKind?: SourceFileKind;
+    detectedChapterTitle?: string | null;
   } = {},
 ): Promise<PhotoItem> {
   const fileName = options.fileName ?? (file instanceof File ? file.name : 'foto.jpg');
@@ -598,8 +602,9 @@ export async function importPhotoFile(
 
   const thumbnailUrl = createTrackedObjectUrl(prepared.thumbnailBlob);
 
+  const isGeneratedDoc = Boolean(options.sourceKind && options.sourceKind !== 'photo');
   const hasDetectedDocument =
-    !prepared.detection.isFullFrame && prepared.detection.confidence >= 0.45;
+    !isGeneratedDoc && !prepared.detection.isFullFrame && prepared.detection.confidence >= 0.45;
   const shouldEnableCrop = Boolean(options.autoEnableCrop) && hasDetectedDocument;
 
   return {
@@ -607,6 +612,7 @@ export async function importPhotoFile(
     name: fileName,
     blob: decodedBlob,
     mimeType: decodedBlob.type || 'image/jpeg',
+    sourceKind: options.sourceKind ?? 'photo',
     originalWidth: prepared.originalWidth,
     originalHeight: prepared.originalHeight,
     width: prepared.width,
@@ -619,20 +625,21 @@ export async function importPhotoFile(
     cropQuad: hasDetectedDocument ? prepared.detection.quad : { ...FULL_FRAME_QUAD },
     detectedQuad: hasDetectedDocument ? prepared.detection.quad : null,
     detectedConfidence: prepared.detection.confidence,
-    filter: options.defaultFilter ?? 'original',
+    filter: isGeneratedDoc ? 'original' : (options.defaultFilter ?? 'original'),
     exifDate: exif.dateFormatted,
     exifTimestampMs: exif.timestampMs,
     visualProfile: prepared.visualProfile,
     detectedPageNumber: null,
-    detectedChapterTitle: null,
+    detectedChapterTitle: options.detectedChapterTitle ?? null,
     ocrResult: null,
   };
 }
 
 /**
- * Chunked batch import queue for high-volume photo sets (dozens to hundreds of photos).
- * Streams imported batches to `onChunkReady` while yielding to the main thread so
- * scrolling and UI feedback stay fluid on smartphones.
+ * Chunked batch import queue for high-volume mixed sets:
+ * supports images (JPG, PNG, WEBP, HEIC, AVIF, BMP, GIF, SVG) + Office/Text docs
+ * (DOCX, XLSX, CSV, TSV, MD, HTML, TXT, JSON) and separates any `.pdf` files so
+ * the UI can route them straight into the PDF Toolkit (Merge / Edit / Split).
  */
 export async function importPhotoBatch(
   files: readonly File[],
@@ -643,11 +650,12 @@ export async function importPhotoBatch(
     onProgress?: (done: number, total: number, currentName: string) => void;
     onChunkReady?: (items: PhotoItem[]) => void;
   },
-): Promise<{ importedCount: number; failedCount: number }> {
+): Promise<{ importedCount: number; failedCount: number; pdfFiles: File[] }> {
   const CHUNK_SIZE = 4;
   let importedCount = 0;
   let failedCount = 0;
   let completed = 0;
+  const pdfFiles: File[] = [];
 
   for (let start = 0; start < files.length; start += CHUNK_SIZE) {
     const slice = files.slice(start, start + CHUNK_SIZE);
@@ -655,15 +663,26 @@ export async function importPhotoBatch(
 
     for (const file of slice) {
       options.onProgress?.(completed + 1, files.length, file.name);
+      if (classifyUploadedFile(file) === 'pdf') {
+        pdfFiles.push(file);
+        completed++;
+        continue;
+      }
+
       try {
-        const item = await importPhotoFile(file, {
-          fileName: file.name,
-          maxLongEdge: options.maxLongEdge,
-          defaultFilter: options.defaultFilter,
-          autoEnableCrop: options.autoEnableCrop,
-        });
-        chunkItems.push(item);
-        importedCount++;
+        const convertedPages = await convertAnyFileToPageFiles(file);
+        for (const pageEntry of convertedPages) {
+          const item = await importPhotoFile(pageEntry.file, {
+            fileName: pageEntry.file.name,
+            maxLongEdge: options.maxLongEdge,
+            defaultFilter: options.defaultFilter,
+            autoEnableCrop: options.autoEnableCrop,
+            sourceKind: pageEntry.sourceKind,
+            detectedChapterTitle: pageEntry.detectedChapterTitle,
+          });
+          chunkItems.push(item);
+          importedCount++;
+        }
       } catch {
         failedCount++;
       }
@@ -674,11 +693,10 @@ export async function importPhotoBatch(
       options.onChunkReady?.(chunkItems);
     }
 
-    // Yield between chunks so mobile Safari/Chrome can paint & reclaim transient buffers
     await yieldToMainThread();
   }
 
-  return { importedCount, failedCount };
+  return { importedCount, failedCount, pdfFiles };
 }
 
 /**

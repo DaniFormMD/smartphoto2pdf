@@ -16,6 +16,8 @@ export type CornerKey = keyof CropQuad;
 
 export type VisualFilter = 'original' | 'document' | 'bw' | 'balanced';
 
+export type ImageFitMode = 'smart' | 'fill' | 'contain';
+
 export type PageFormat = 'a4' | 'letter' | 'a5' | 'fit';
 
 export type OrientationMode = 'auto' | 'portrait' | 'landscape';
@@ -25,6 +27,17 @@ export type PhotosPerPage = 1 | 2 | 4;
 export type OcrLanguage = 'ita' | 'eng' | 'ita+eng';
 
 export type PresetId = 'scan' | 'album' | 'lightweight' | 'custom';
+
+export type SourceFileKind =
+  | 'photo'
+  | 'docx'
+  | 'xlsx'
+  | 'csv'
+  | 'markdown'
+  | 'text'
+  | 'html'
+  | 'svg'
+  | 'note';
 
 export interface OcrWordBox {
   text: string;
@@ -64,9 +77,10 @@ export interface PhotoVisualProfile {
 export interface PhotoItem {
   id: string;
   name: string;
-  /** Normalized image blob (HEIC converted to JPEG/PNG on import) */
+  /** Normalized image blob (HEIC/DOCX/XLSX/MD/CSV/TXT/SVG rendered into image Blob) */
   blob: Blob;
   mimeType: string;
+  sourceKind?: SourceFileKind;
   originalWidth: number;
   originalHeight: number;
   /** Safe capped working dimensions respecting maxLongEdge */
@@ -135,6 +149,28 @@ export interface WatermarkConfig {
   rotation: number;
 }
 
+export interface CoverPageConfig {
+  enabled: boolean;
+  title: string;
+  subtitle: string;
+  author: string;
+  dateText: string;
+}
+
+export type SignaturePosition = 'bottom-right' | 'bottom-left' | 'bottom-center' | 'top-right';
+
+export interface SignatureConfig {
+  enabled: boolean;
+  /** Transparent PNG data URL captured from SignatureModal */
+  pngDataUrl: string;
+  pageTarget: 'last' | 'first' | 'all';
+  position: SignaturePosition;
+  /** Width ratio relative to page width (0.14..0.45) */
+  widthRatio: number;
+  /** Optional caption stamped beneath signature (e.g. "Firmato il 26/12/2026") */
+  caption: string;
+}
+
 export interface PdfMetadataConfig {
   title: string;
   author: string;
@@ -155,6 +191,8 @@ export interface PdfConfig {
   format: PageFormat;
   orientation: OrientationMode;
   photosPerPage: PhotosPerPage;
+  /** How each photo adapts to its page/cell ('smart' reduces borders automatically) */
+  imageFit: ImageFitMode;
   /** 0..30 mm */
   marginMm: number;
   /** Hex color e.g. #FFFFFF */
@@ -163,6 +201,8 @@ export interface PdfConfig {
   headerText: string;
   footerText: string;
   watermark: WatermarkConfig;
+  coverPage: CoverPageConfig;
+  signature: SignatureConfig;
   metadata: PdfMetadataConfig;
   /** JPEG quality 0.30..0.98 */
   quality: number;

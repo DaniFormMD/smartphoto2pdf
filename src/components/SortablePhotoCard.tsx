@@ -135,14 +135,24 @@ export function SortablePhotoCard({
           />
         </button>
 
-        {photo.cropEnabled && (
-          <span
-            className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-sm font-mono-index text-[9px] font-semibold uppercase tracking-wider pointer-events-none"
-            style={{ backgroundColor: 'var(--accent)', color: '#FAF8F4' }}
-          >
-            Crop
-          </span>
-        )}
+        <div className="absolute bottom-1.5 left-1.5 flex items-center gap-1 pointer-events-none">
+          {photo.cropEnabled && (
+            <span
+              className="px-1.5 py-0.5 rounded-sm font-mono-index text-[9px] font-semibold uppercase tracking-wider"
+              style={{ backgroundColor: 'var(--accent)', color: '#FAF8F4' }}
+            >
+              Crop
+            </span>
+          )}
+          {photo.sourceKind && photo.sourceKind !== 'photo' && (
+            <span
+              className="px-1.5 py-0.5 rounded-sm font-mono-index text-[9px] font-semibold uppercase tracking-wider"
+              style={{ backgroundColor: 'var(--ink-btn)', color: 'var(--ink-btn-text)' }}
+            >
+              {photo.sourceKind}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Filename & EXIF date footer */}

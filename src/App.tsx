@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info, Loader2 } from 'lucide-react';
 import { BottomActionBar } from './components/BottomActionBar';
+import { CommandPromptBar } from './components/CommandPromptBar';
 import { CropEditorModal } from './components/CropEditorModal';
 import { EmptyState } from './components/EmptyState';
 import { ExportReadySheet, type ReadyExportState } from './components/ExportReadySheet';
 import { HeaderBar, type ThemePreference } from './components/HeaderBar';
+import { PdfToolsSheet, type ToolsTab } from './components/PdfToolsSheet';
 import { PhotoGrid } from './components/PhotoGrid';
 import { PresetStrip } from './components/PresetStrip';
 import { PreviewSheet } from './components/PreviewSheet';
 import { SettingsSheet } from './components/SettingsSheet';
+import { SignatureModal } from './components/SignatureModal';
 import { SplitPdfSheet } from './components/SplitPdfSheet';
 import {
   disposeImageWorker,
@@ -17,6 +20,7 @@ import {
   importPhotoBatch,
 } from './lib/imagePipeline';
 import { formatBytes, revokeAllTrackedObjectUrls } from './lib/memoryGuard';
+import { parseNaturalPdfCommand } from './lib/nlCommandEngine';
 import { estimatePdfSizeBytes, generateSmartPdf } from './lib/pdfEngine';
 import { validatePdfPassword } from './lib/pdfEncryption';
 import { createDefaultPdfConfig, getPresetById, type PresetDefinition } from './lib/presets';
@@ -58,10 +62,18 @@ export function App() {
   const [previousOrderIds, setPreviousOrderIds] = useState<string[] | null>(null);
   const [detectedChapters, setDetectedChapters] = useState<ChapterSegment[]>([]);
   const [config, setConfig] = useState<PdfConfig>(() => createDefaultPdfConfig());
+  const [previousConfigSnapshot, setPreviousConfigSnapshot] = useState<PdfConfig | null>(null);
+  const [lastCommandLabels, setLastCommandLabels] = useState<string[]>([]);
+
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isSplitOpen, setIsSplitOpen] = useState(false);
+  const [isToolsOpen, setIsToolsOpen] = useState(false);
+  const [toolsInitialTab, setToolsInitialTab] = useState<ToolsTab>('merge');
+  const [routedPdfFiles, setRoutedPdfFiles] = useState<File[]>([]);
+  const [isSignatureOpen, setIsSignatureOpen] = useState(false);
+
   const [isImporting, setIsImporting] = useState(false);
   const [importStatus, setImportStatus] = useState('');
   const [isAnalyzingOrder, setIsAnalyzingOrder] = useState(false);
@@ -87,7 +99,7 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 5000);
+    }, 5200);
   }, []);
 
   useEffect(() => {
@@ -125,7 +137,6 @@ export function App() {
     };
   }, []);
 
-  // Recompute automatic chapter segments whenever photo list or order changes
   const activeChapters = useMemo(() => {
     if (photos.length === 0) return [];
     if (detectedChapters.length > 0) return detectedChapters;
@@ -146,10 +157,9 @@ export function App() {
     setTheme((prev) => (prev === 'auto' ? 'dark' : prev === 'dark' ? 'light' : 'auto'));
   };
 
-  const handleImportFiles = useCallback(
-    async (fileList: FileList | null) => {
-      if (!fileList || fileList.length === 0) return;
-      const files = Array.from(fileList);
+  const handleImportArrayFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
       setIsImporting(true);
       setDetectedChapters([]);
       setPreviousOrderIds(null);
@@ -158,12 +168,12 @@ export function App() {
       const defaultFilter: VisualFilter = presetDef?.defaultFilter ?? 'original';
       const autoEnableCrop = presetDef?.defaultAutoCrop ?? true;
 
-      const { importedCount, failedCount } = await importPhotoBatch(files, {
+      const { importedCount, failedCount, pdfFiles } = await importPhotoBatch(files, {
         maxLongEdge: config.maxLongEdge,
         defaultFilter,
         autoEnableCrop,
         onProgress: (done, total, name) => {
-          setImportStatus(`Caricamento ${done}/${total} · ${name}`);
+          setImportStatus(`Conversione e carico ${done}/${total} · ${name}`);
         },
         onChunkReady: (chunk) => {
           setPhotos((prev) => [...prev, ...chunk]);
@@ -174,19 +184,39 @@ export function App() {
         showToast(
           'success',
           importedCount === 1
-            ? 'Foto aggiunta e indicizzata in memoria locale.'
-            : `${importedCount} foto aggiunte (modalità salva-RAM attiva).`,
+            ? '1 pagina aggiunta e indicizzata in memoria locale.'
+            : `${importedCount} pagine aggiunte (modalità salva-RAM attiva).`,
+        );
+      }
+
+      if (pdfFiles.length > 0) {
+        setRoutedPdfFiles(pdfFiles);
+        setToolsInitialTab(pdfFiles.length >= 2 ? 'merge' : 'edit');
+        setIsToolsOpen(true);
+        showToast(
+          'info',
+          pdfFiles.length >= 2
+            ? `${pdfFiles.length} PDF aperti in Strumenti → Unisci PDF.`
+            : `PDF aperto in Strumenti → Modifica PDF.`,
         );
       }
 
       if (failedCount > 0) {
-        showToast('error', `${failedCount} file non supportati o corrotti sono stati saltati.`);
+        showToast('error', `${failedCount} file non supportati o danneggiati sono stati saltati.`);
       }
 
       setIsImporting(false);
       setImportStatus('');
     },
     [config.maxLongEdge, config.preset, showToast],
+  );
+
+  const handleImportFiles = useCallback(
+    async (fileList: FileList | null) => {
+      if (!fileList || fileList.length === 0) return;
+      await handleImportArrayFiles(Array.from(fileList));
+    },
+    [handleImportArrayFiles],
   );
 
   const handleAutoOrder = useCallback(
@@ -247,7 +277,6 @@ export function App() {
         const item = byId.get(id);
         if (item) restored.push(item);
       }
-      // Append any newly added photos not in snapshot
       for (const p of prev) {
         if (!previousOrderIds.includes(p.id)) restored.push(p);
       }
@@ -264,6 +293,133 @@ export function App() {
     setPreviousOrderIds(null);
   };
 
+  const handleCloseReadyExport = useCallback(() => {
+    setReadyExport((prev) => {
+      if (prev) revokePreparedPdfUrls(prev.prepared);
+      return null;
+    });
+  }, []);
+
+  const executeExportWithConfig = useCallback(
+    async (targetPhotos: PhotoItem[], targetConfig: PdfConfig) => {
+      if (targetPhotos.length === 0) return;
+
+      if (targetConfig.encryption.enabled) {
+        const pwdCheck = validatePdfPassword(targetConfig.encryption.userPassword);
+        if (!pwdCheck.valid) {
+          setIsSettingsOpen(true);
+          showToast('error', pwdCheck.reason ?? 'Controlla la password PDF nelle Opzioni.');
+          return;
+        }
+      }
+
+      try {
+        setExportProgress({
+          stage: 'preparing',
+          current: 0,
+          total: targetPhotos.length,
+          message: 'Avvio composizione streaming on-device...',
+          percent: 5,
+        });
+
+        const result = await generateSmartPdf(targetPhotos, targetConfig, {
+          onProgress: (prog) => setExportProgress(prog),
+        });
+
+        const prepared = createPreparedPdfUrls(result.bytes, result.fileName);
+        const exportTitle = targetConfig.metadata.title || result.fileName;
+
+        setReadyExport((prev) => {
+          if (prev) revokePreparedPdfUrls(prev.prepared);
+          return { result, prepared, title: exportTitle };
+        });
+
+        const shareRes = await shareOrDownloadPdf(
+          result.bytes,
+          result.fileName,
+          exportTitle,
+          prepared.pdfUrl,
+        );
+
+        if (shareRes.method === 'cancelled') {
+          showToast('info', 'Condivisione annullata: puoi scaricare il PDF dalla scheda aperta.');
+        } else {
+          const suffixParts: string[] = [
+            `${result.pageCount} pag.`,
+            formatBytes(result.sizeBytes),
+          ];
+          if (result.ocrApplied) suffixParts.push('OCR');
+          if (result.encrypted) suffixParts.push('Protetto');
+          showToast(
+            'success',
+            `${shareRes.method === 'web-share' ? 'PDF condiviso' : 'PDF pronto'}: ${suffixParts.join(' · ')}`,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Errore durante la generazione del PDF.';
+        showToast('error', msg);
+      } finally {
+        window.setTimeout(() => setExportProgress(IDLE_PROGRESS), 600);
+      }
+    },
+    [showToast],
+  );
+
+  const handleRunNaturalCommand = useCallback(
+    (prompt: string) => {
+      const parsed = parseNaturalPdfCommand(prompt, config);
+      if (!parsed.hasChanges) {
+        showToast(
+          'info',
+          'Non ho riconosciuto parametri specifici: prova es. "A4 senza bordi, B&N, max 2 MB, titolo Fatture, ordina".',
+        );
+        return;
+      }
+
+      setPreviousConfigSnapshot(config);
+      setConfig(parsed.nextConfig);
+      setLastCommandLabels(parsed.appliedLabels);
+
+      let updatedPhotos = photos;
+      const { actions } = parsed;
+      if (actions.applyFilterToAll || actions.setCropAll !== undefined || actions.rotateAllDegrees) {
+        updatedPhotos = photos.map((p) => ({
+          ...p,
+          filter: actions.applyFilterToAll ?? p.filter,
+          cropEnabled:
+            actions.setCropAll !== undefined
+              ? actions.setCropAll && Boolean(p.detectedQuad)
+              : p.cropEnabled,
+          rotation: actions.rotateAllDegrees
+            ? (((p.rotation + actions.rotateAllDegrees) % 360) as 0 | 90 | 180 | 270)
+            : p.rotation,
+        }));
+        setPhotos(updatedPhotos);
+      }
+
+      showToast('success', `Applicato: ${parsed.appliedLabels.join(' · ')}`);
+
+      if (actions.triggerAutoOrder && updatedPhotos.length >= 2) {
+        void handleAutoOrder(actions.triggerAutoOrder.useOcr);
+      }
+      if (actions.openSplitWith) {
+        setIsSplitOpen(true);
+      }
+      if (actions.triggerExport && updatedPhotos.length > 0) {
+        void executeExportWithConfig(updatedPhotos, parsed.nextConfig);
+      }
+    },
+    [config, photos, showToast, handleAutoOrder, executeExportWithConfig],
+  );
+
+  const handleUndoNaturalCommand = () => {
+    if (!previousConfigSnapshot) return;
+    setConfig(previousConfigSnapshot);
+    setPreviousConfigSnapshot(null);
+    setLastCommandLabels([]);
+    showToast('info', 'Impostazioni precedenti ripristinate.');
+  };
+
   const handleSelectPreset = (preset: PresetDefinition) => {
     setConfig((prev) => ({
       ...prev,
@@ -274,8 +430,11 @@ export function App() {
     setPhotos((prev) =>
       prev.map((photo) => ({
         ...photo,
-        filter: preset.defaultFilter,
-        cropEnabled: preset.defaultAutoCrop && Boolean(photo.detectedQuad),
+        filter: photo.sourceKind && photo.sourceKind !== 'photo' ? 'original' : preset.defaultFilter,
+        cropEnabled:
+          (!photo.sourceKind || photo.sourceKind === 'photo') &&
+          preset.defaultAutoCrop &&
+          Boolean(photo.detectedQuad),
       })),
     );
 
@@ -338,73 +497,18 @@ export function App() {
     setEditingPhotoId(null);
   };
 
-  const handleCloseReadyExport = useCallback(() => {
-    setReadyExport((prev) => {
-      if (prev) revokePreparedPdfUrls(prev.prepared);
-      return null;
-    });
-  }, []);
-
-  const handleExportPdf = async () => {
-    if (photos.length === 0) return;
-
-    if (config.encryption.enabled) {
-      const pwdCheck = validatePdfPassword(config.encryption.userPassword);
-      if (!pwdCheck.valid) {
-        setIsSettingsOpen(true);
-        showToast('error', pwdCheck.reason ?? 'Controlla la password PDF nelle Opzioni.');
-        return;
-      }
-    }
-
-    try {
-      setExportProgress({
-        stage: 'preparing',
-        current: 0,
-        total: photos.length,
-        message: 'Avvio composizione streaming on-device...',
-        percent: 5,
-      });
-
-      const result = await generateSmartPdf(photos, config, {
-        onProgress: (prog) => setExportProgress(prog),
-      });
-
-      const prepared = createPreparedPdfUrls(result.bytes, result.fileName);
-      const exportTitle = config.metadata.title || result.fileName;
-
-      setReadyExport((prev) => {
-        if (prev) revokePreparedPdfUrls(prev.prepared);
-        return { result, prepared, title: exportTitle };
-      });
-
-      const shareRes = await shareOrDownloadPdf(
-        result.bytes,
-        result.fileName,
-        exportTitle,
-        prepared.pdfUrl,
-      );
-
-      if (shareRes.method === 'cancelled') {
-        showToast('info', 'Condivisione annullata: puoi scaricare il PDF dalla scheda aperta.');
-      } else {
-        const suffixParts: string[] = [
-          `${result.pageCount} pag.`,
-          formatBytes(result.sizeBytes),
-        ];
-        if (result.ocrApplied) suffixParts.push('OCR');
-        if (result.encrypted) suffixParts.push('Protetto');
-        showToast(
-          'success',
-          `${shareRes.method === 'web-share' ? 'PDF condiviso' : 'PDF pronto'}: ${suffixParts.join(' · ')}`,
-        );
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Errore durante la generazione del PDF.';
-      showToast('error', msg);
-    } finally {
-      window.setTimeout(() => setExportProgress(IDLE_PROGRESS), 600);
-    }
+  const handleSaveSignature = (pngDataUrl: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      preset: 'custom',
+      signature: {
+        ...prev.signature,
+        enabled: true,
+        pngDataUrl,
+      },
+    }));
+    setIsSignatureOpen(false);
+    showToast('success', 'Firma salvata e attivata per il PDF.');
   };
 
   const editingPhoto = useMemo(
@@ -415,8 +519,8 @@ export function App() {
   const pageCount = useMemo(() => {
     if (photos.length === 0) return 0;
     const perPage = config.format === 'fit' ? 1 : config.photosPerPage;
-    return Math.ceil(photos.length / perPage);
-  }, [photos.length, config.format, config.photosPerPage]);
+    return Math.ceil(photos.length / perPage) + (config.coverPage.enabled ? 1 : 0);
+  }, [photos.length, config.format, config.photosPerPage, config.coverPage.enabled]);
 
   const estimatedSizeBytes = useMemo(
     () => estimatePdfSizeBytes(photos, config),
@@ -437,7 +541,7 @@ export function App() {
         onClearAll={handleClearAll}
       />
 
-      <main className="flex-1 w-full max-w-2xl mx-auto px-4 pt-4 pb-dock-clearance space-y-4">
+      <main className="flex-1 w-full max-w-2xl mx-auto px-4 pt-3.5 pb-dock-clearance space-y-3.5">
         {toast && (
           <div
             role="status"
@@ -479,9 +583,17 @@ export function App() {
               className="w-4 h-4 animate-spin shrink-0"
               style={{ color: 'var(--accent)' }}
             />
-            <span className="truncate">{importStatus || 'Importazione lotto immagini...'}</span>
+            <span className="truncate">{importStatus || 'Conversione e caricamento file...'}</span>
           </div>
         )}
+
+        {/* Free-text natural-language PDF instruction bar */}
+        <CommandPromptBar
+          lastAppliedLabels={lastCommandLabels}
+          canUndoCommand={previousConfigSnapshot !== null}
+          onRunCommand={handleRunNaturalCommand}
+          onUndoCommand={handleUndoNaturalCommand}
+        />
 
         <PresetStrip activePreset={config.preset} onSelectPreset={handleSelectPreset} />
 
@@ -499,9 +611,15 @@ export function App() {
               {config.format === 'fit' ? '1/PAG' : `${config.photosPerPage}/PAG`}
             </span>
             <span>·</span>
-            <span>MARG. {config.marginMm}MM</span>
+            <span>
+              {config.imageFit === 'fill'
+                ? 'SENZA BORDI'
+                : config.imageFit === 'smart'
+                  ? 'ANTI-BORDI'
+                  : 'INTERA'}
+            </span>
             <span>·</span>
-            <span>MAX {config.maxLongEdge}PX</span>
+            <span>MARG. {config.marginMm}MM</span>
             {config.maxSizeBudgetMb && (
               <>
                 <span>·</span>
@@ -510,10 +628,22 @@ export function App() {
                 </span>
               </>
             )}
+            {config.coverPage.enabled && (
+              <>
+                <span>·</span>
+                <span style={{ color: 'var(--accent)' }}>COPERTINA</span>
+              </>
+            )}
+            {config.signature.enabled && config.signature.pngDataUrl && (
+              <>
+                <span>·</span>
+                <span style={{ color: 'var(--success)' }}>FIRMA</span>
+              </>
+            )}
             {config.ocr.enabled && (
               <>
                 <span>·</span>
-                <span style={{ color: 'var(--success)' }}>OCR {config.ocr.language.toUpperCase()}</span>
+                <span style={{ color: 'var(--success)' }}>OCR</span>
               </>
             )}
           </div>
@@ -524,6 +654,10 @@ export function App() {
             onOpenCamera={() => cameraInputRef.current?.click()}
             onOpenGallery={() => galleryInputRef.current?.click()}
             onOpenSplitter={() => setIsSplitOpen(true)}
+            onOpenTools={() => {
+              setToolsInitialTab('merge');
+              setIsToolsOpen(true);
+            }}
           />
         ) : (
           <PhotoGrid
@@ -550,9 +684,13 @@ export function App() {
         onCameraFiles={handleImportFiles}
         onGalleryFiles={handleImportFiles}
         onOpenSplitter={() => setIsSplitOpen(true)}
+        onOpenTools={() => {
+          setToolsInitialTab(photos.length > 0 ? 'sign-note' : 'merge');
+          setIsToolsOpen(true);
+        }}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenPreview={() => setIsPreviewOpen(true)}
-        onExportPdf={handleExportPdf}
+        onExportPdf={() => void executeExportWithConfig(photos, config)}
         cameraInputRef={cameraInputRef}
         galleryInputRef={galleryInputRef}
       />
@@ -588,6 +726,26 @@ export function App() {
         config={config}
         onClose={() => setIsSplitOpen(false)}
         onNotify={showToast}
+      />
+
+      <PdfToolsSheet
+        isOpen={isToolsOpen}
+        initialTab={toolsInitialTab}
+        initialPdfFiles={routedPdfFiles}
+        photos={photos}
+        config={config}
+        onChangeConfig={setConfig}
+        onOpenSignaturePad={() => setIsSignatureOpen(true)}
+        onInsertConvertedFiles={handleImportArrayFiles}
+        onClose={() => setIsToolsOpen(false)}
+        onNotify={showToast}
+      />
+
+      <SignatureModal
+        isOpen={isSignatureOpen}
+        initialDataUrl={config.signature.pngDataUrl}
+        onSave={handleSaveSignature}
+        onClose={() => setIsSignatureOpen(false)}
       />
 
       <ExportReadySheet

@@ -540,8 +540,24 @@ export function detectDocumentQuad(
       return { quad: { ...FULL_FRAME_QUAD }, confidence: 0.25, isFullFrame: true };
     }
 
+    // Slightly pull corners inward by ~0.8% toward center to avoid thin dark table strips on edges
+    const cx =
+      (ordered.topLeft.x + ordered.topRight.x + ordered.bottomRight.x + ordered.bottomLeft.x) / 4;
+    const cy =
+      (ordered.topLeft.y + ordered.topRight.y + ordered.bottomRight.y + ordered.bottomLeft.y) / 4;
+    const trim = 0.008;
+    const tighten = (pt: Point): Point => ({
+      x: clamp(pt.x + (cx - pt.x) * trim, 0, 1),
+      y: clamp(pt.y + (cy - pt.y) * trim, 0, 1),
+    });
+
     return {
-      quad: ordered,
+      quad: {
+        topLeft: tighten(ordered.topLeft),
+        topRight: tighten(ordered.topRight),
+        bottomRight: tighten(ordered.bottomRight),
+        bottomLeft: tighten(ordered.bottomLeft),
+      },
       confidence: Number(confidence.toFixed(2)),
       isFullFrame: false,
     };

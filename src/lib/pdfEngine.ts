@@ -1,5 +1,6 @@
 import type {
   ExportProgress,
+  ImageFitMode,
   OcrLanguage,
   OcrPageResult,
   OrientationMode,
@@ -9,6 +10,7 @@ import type {
   PhotoItem,
   PhotosPerPage,
   ProcessedImagePayload,
+  SignatureConfig,
 } from '../types';
 import { hexToRgbTuple } from './documentDetector';
 import {
@@ -76,6 +78,66 @@ export function resolveTemplateText(
       .replace(/\{totale\}/gi, String(totalPages))
       .replace(/\{data\}/gi, formattedDate),
   );
+}
+
+export interface ImageDrawRect {
+  drawX: number;
+  drawY: number;
+  drawW: number;
+  drawH: number;
+  /** True when the image overflows the target cell and should be vector-clipped */
+  clipped: boolean;
+}
+
+/**
+ * Compute optimal placement of an image inside a target page cell:
+ * - 'fill': 100% edge-to-edge cover (zero side/top borders, cleanly vector-clipped)
+ * - 'smart': automatically covers edge-to-edge when image & page aspect ratios
+ *   are close (delta <= 1.28, e.g., 3:4 / 9:16 phone photos on A4) to eliminate
+ *   ugly white borders while protecting ultra-tall screenshots/panoramas from over-cropping
+ * - 'contain': 100% uncropped fit inside cell
+ */
+export function computeImageDrawRect(
+  imgWidth: number,
+  imgHeight: number,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  fitMode: ImageFitMode = 'smart',
+): ImageDrawRect {
+  const imgAspect = Math.max(1, imgWidth) / Math.max(1, imgHeight);
+  const boxAspect = Math.max(1, boxW) / Math.max(1, boxH);
+  const aspectDelta = Math.max(imgAspect / boxAspect, boxAspect / imgAspect);
+
+  const shouldCover = fitMode === 'fill' || (fitMode === 'smart' && aspectDelta <= 1.28);
+
+  let drawW: number;
+  let drawH: number;
+
+  if (shouldCover) {
+    if (imgAspect > boxAspect) {
+      drawH = boxH;
+      drawW = boxH * imgAspect;
+    } else {
+      drawW = boxW;
+      drawH = boxW / imgAspect;
+    }
+  } else if (imgAspect > boxAspect) {
+    drawW = boxW;
+    drawH = boxW / imgAspect;
+  } else {
+    drawH = boxH;
+    drawW = boxH * imgAspect;
+  }
+
+  return {
+    drawX: boxX + (boxW - drawW) / 2,
+    drawY: boxY + (boxH - drawH) / 2,
+    drawW,
+    drawH,
+    clipped: shouldCover && aspectDelta > 1.005,
+  };
 }
 
 /**
@@ -159,14 +221,38 @@ export function chunkPages<T>(items: readonly T[], photosPerPage: PhotosPerPage)
   return pages;
 }
 
+function dataUrlToUint8Array(dataUrl: string): Uint8Array | null {
+  const idx = dataUrl.indexOf(',');
+  if (idx === -1) return null;
+  try {
+    const b64 = dataUrl.slice(idx + 1);
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 interface PdfPageRenderContext {
   pdfDoc: import('pdf-lib').PDFDocument;
   fontRegular: import('pdf-lib').PDFFont;
   fontBold: import('pdf-lib').PDFFont;
+  fontSerifBold: import('pdf-lib').PDFFont;
+  signatureImage: import('pdf-lib').PDFImage | null;
   rgb: typeof import('pdf-lib').rgb;
   degrees: typeof import('pdf-lib').degrees;
+  pushGraphicsState: typeof import('pdf-lib').pushGraphicsState;
+  popGraphicsState: typeof import('pdf-lib').popGraphicsState;
+  rectangle: typeof import('pdf-lib').rectangle;
+  clip: typeof import('pdf-lib').clip;
+  endPath: typeof import('pdf-lib').endPath;
   effectivePerPage: PhotosPerPage;
   totalPages: number;
+  hasCoverPage: boolean;
   marginPt: number;
   bgRgb: [number, number, number];
   chromeTextColor: ReturnType<typeof import('pdf-lib').rgb>;
@@ -180,12 +266,25 @@ interface PdfPageRenderContext {
 }
 
 async function createPdfRenderContext(
-  totalPages: number,
+  contentPageCount: number,
   config: PdfConfig,
   now: Date,
 ): Promise<PdfPageRenderContext> {
-  const { PDFDocument, StandardFonts, degrees, rgb } = await import('pdf-lib');
+  const {
+    PDFDocument,
+    StandardFonts,
+    clip,
+    degrees,
+    endPath,
+    popGraphicsState,
+    pushGraphicsState,
+    rectangle,
+    rgb,
+  } = await import('pdf-lib');
+
   const pdfDoc = await PDFDocument.create();
+  const hasCoverPage = Boolean(config.coverPage?.enabled);
+  const totalPages = contentPageCount + (hasCoverPage ? 1 : 0);
 
   const title = sanitizeWinAnsi(config.metadata.title.trim() || 'Documento PDF MST');
   const author = sanitizeWinAnsi(config.metadata.author.trim());
@@ -198,6 +297,19 @@ async function createPdfRenderContext(
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontSerifBold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
+
+  let signatureImage: import('pdf-lib').PDFImage | null = null;
+  if (config.signature?.enabled && config.signature.pngDataUrl) {
+    const sigBytes = dataUrlToUint8Array(config.signature.pngDataUrl);
+    if (sigBytes && sigBytes.byteLength > 16) {
+      try {
+        signatureImage = await pdfDoc.embedPng(sigBytes);
+      } catch {
+        signatureImage = null;
+      }
+    }
+  }
 
   const effectivePerPage: PhotosPerPage = config.format === 'fit' ? 1 : config.photosPerPage;
   const marginPt = mmToPt(clamp(config.marginMm, 0, 30));
@@ -208,40 +320,210 @@ async function createPdfRenderContext(
   const hasHeader = config.headerText.trim().length > 0;
   const hasFooter = config.footerText.trim().length > 0;
 
-  return {
+  const ctx: PdfPageRenderContext = {
     pdfDoc,
     fontRegular,
     fontBold,
+    fontSerifBold,
+    signatureImage,
     rgb,
     degrees,
+    pushGraphicsState,
+    popGraphicsState,
+    rectangle,
+    clip,
+    endPath,
     effectivePerPage,
     totalPages,
+    hasCoverPage,
     marginPt,
     bgRgb,
     chromeTextColor,
     hasHeader,
     hasFooter,
-    headerReservePt: hasHeader ? 18 : 0,
-    footerReservePt: hasFooter ? 18 : 0,
-    cellGapPt: effectivePerPage === 1 ? 0 : 10,
+    headerReservePt: hasHeader ? 16 : 0,
+    footerReservePt: hasFooter ? 16 : 0,
+    cellGapPt: effectivePerPage === 1 ? 0 : 6,
     config,
     now,
   };
+
+  // Optional Editorial Archival Cover Page as Page 1
+  if (hasCoverPage) {
+    const coverFormat = config.format === 'fit' ? 'a4' : config.format;
+    const base = PAGE_SIZES_PT[coverFormat];
+    const coverW = config.orientation === 'landscape' ? base.height : base.width;
+    const coverH = config.orientation === 'landscape' ? base.width : base.height;
+    const cover = pdfDoc.addPage([coverW, coverH]);
+
+    // Warm archival ivory stock
+    cover.drawRectangle({
+      x: 0,
+      y: 0,
+      width: coverW,
+      height: coverH,
+      color: rgb(0.98, 0.97, 0.95),
+    });
+
+    // Restrained bookbinder terracotta accent bar at left margin
+    const padX = Math.max(48, coverW * 0.11);
+    cover.drawRectangle({
+      x: padX,
+      y: coverH - 96,
+      width: 56,
+      height: 5,
+      color: rgb(0.604, 0.196, 0.141),
+    });
+
+    cover.drawText('PDF MST · FASCICOLO', {
+      x: padX,
+      y: coverH - 122,
+      size: 9.5,
+      font: fontBold,
+      color: rgb(0.49, 0.46, 0.42),
+    });
+
+    const coverTitle = sanitizeWinAnsi(
+      config.coverPage.title.trim() || config.metadata.title.trim() || 'Documento PDF MST',
+    );
+    const titleWords = coverTitle.split(/\s+/);
+    const titleLines: string[] = [];
+    const maxTitleW = coverW - padX * 2;
+    let currentLine = '';
+    for (const w of titleWords) {
+      const test = currentLine ? `${currentLine} ${w}` : w;
+      if (fontSerifBold.widthOfTextAtSize(test, 34) <= maxTitleW) {
+        currentLine = test;
+      } else {
+        if (currentLine) titleLines.push(currentLine);
+        currentLine = w;
+      }
+    }
+    if (currentLine) titleLines.push(currentLine);
+
+    let titleY = coverH * 0.62;
+    for (const line of titleLines.slice(0, 4)) {
+      cover.drawText(line, {
+        x: padX,
+        y: titleY,
+        size: 34,
+        font: fontSerifBold,
+        color: rgb(0.094, 0.09, 0.082),
+      });
+      titleY -= 42;
+    }
+
+    if (config.coverPage.subtitle.trim()) {
+      cover.drawText(sanitizeWinAnsi(config.coverPage.subtitle.trim()), {
+        x: padX,
+        y: titleY - 8,
+        size: 14,
+        font: fontRegular,
+        color: rgb(0.34, 0.32, 0.29),
+      });
+    }
+
+    // Bottom horizontal rule & editorial colophon
+    cover.drawRectangle({
+      x: padX,
+      y: 108,
+      width: coverW - padX * 2,
+      height: 0.75,
+      color: rgb(0.094, 0.09, 0.082),
+      opacity: 0.22,
+    });
+
+    const authorLine = sanitizeWinAnsi(
+      config.coverPage.author.trim() || config.metadata.author.trim(),
+    );
+    const dateLine = sanitizeWinAnsi(
+      config.coverPage.dateText.trim() || resolveTemplateText('{data}', 1, totalPages, now),
+    );
+    const metaFooter = [
+      authorLine ? `Autore: ${authorLine}` : null,
+      `Data: ${dateLine}`,
+      `${totalPages} pagine`,
+    ]
+      .filter(Boolean)
+      .join('   ·   ');
+
+    cover.drawText(metaFooter, {
+      x: padX,
+      y: 84,
+      size: 10.5,
+      font: fontRegular,
+      color: rgb(0.34, 0.32, 0.29),
+    });
+  }
+
+  return ctx;
+}
+
+function drawSignatureOnPage(
+  page: import('pdf-lib').PDFPage,
+  pageW: number,
+  pageH: number,
+  sigImage: import('pdf-lib').PDFImage,
+  sigCfg: SignatureConfig,
+  font: import('pdf-lib').PDFFont,
+  rgb: typeof import('pdf-lib').rgb,
+): void {
+  const ratio = clamp(sigCfg.widthRatio, 0.12, 0.48);
+  const drawW = pageW * ratio;
+  const drawH = (drawW / Math.max(1, sigImage.width)) * sigImage.height;
+  const pad = Math.max(20, pageW * 0.045);
+  const captionText = sigCfg.caption.trim() ? sanitizeWinAnsi(sigCfg.caption.trim()) : '';
+  const captionReserve = captionText ? 12 : 0;
+
+  let x = pageW - drawW - pad;
+  let y = pad + captionReserve;
+
+  if (sigCfg.position === 'bottom-left') {
+    x = pad;
+    y = pad + captionReserve;
+  } else if (sigCfg.position === 'bottom-center') {
+    x = (pageW - drawW) / 2;
+    y = pad + captionReserve;
+  } else if (sigCfg.position === 'top-right') {
+    x = pageW - drawW - pad;
+    y = pageH - drawH - pad;
+  }
+
+  page.drawImage(sigImage, { x, y, width: drawW, height: drawH });
+
+  if (captionText) {
+    const capW = font.widthOfTextAtSize(captionText, 8);
+    page.drawText(captionText, {
+      x: x + Math.max(0, (drawW - capW) / 2),
+      y: Math.max(6, y - 11),
+      size: 8,
+      font,
+      color: rgb(0.28, 0.27, 0.25),
+    });
+  }
 }
 
 async function appendPageGroupToPdf(
   ctx: PdfPageRenderContext,
   group: readonly ProcessedImagePayload[],
-  pageIndex: number,
+  contentPageIndex: number,
+  totalContentPages: number,
 ): Promise<number> {
   const {
     pdfDoc,
     fontRegular,
     fontBold,
+    signatureImage,
     rgb,
     degrees,
+    pushGraphicsState,
+    popGraphicsState,
+    rectangle,
+    clip,
+    endPath,
     effectivePerPage,
     totalPages,
+    hasCoverPage,
     marginPt,
     bgRgb,
     chromeTextColor,
@@ -253,6 +535,8 @@ async function appendPageGroupToPdf(
     config,
     now,
   } = ctx;
+
+  const pageNumber1Based = contentPageIndex + 1 + (hasCoverPage ? 1 : 0);
 
   const dims = computePageDimensionsPt(
     config.format,
@@ -280,6 +564,7 @@ async function appendPageGroupToPdf(
   const { cols, rows } = computeGridLayout(effectivePerPage, dims.isLandscape);
   const cellW = (contentW - cellGapPt * (cols - 1)) / cols;
   const cellH = (contentH - cellGapPt * (rows - 1)) / rows;
+  const fitMode: ImageFitMode = config.imageFit ?? 'smart';
 
   let embeddedBytesOnPage = 0;
 
@@ -294,51 +579,62 @@ async function appendPageGroupToPdf(
     const cellBottom = contentY + (rows - 1 - row) * (cellH + cellGapPt);
 
     const showCaption = config.showExifCaption && Boolean(item.exifDate);
-    const captionH = showCaption ? 14 : 0;
+    const captionH = showCaption ? 13 : 0;
     const availW = Math.max(8, cellW);
     const availH = Math.max(8, cellH - captionH);
+    const availBottom = cellBottom + captionH;
 
     const embedded =
       item.format === 'png'
         ? await pdfDoc.embedPng(item.bytes)
         : await pdfDoc.embedJpg(item.bytes);
 
-    const imgAspect = embedded.width / Math.max(1, embedded.height);
-    const boxAspect = availW / Math.max(1, availH);
+    const rect = computeImageDrawRect(
+      embedded.width,
+      embedded.height,
+      cellLeft,
+      availBottom,
+      availW,
+      availH,
+      fitMode,
+    );
 
-    let drawW: number;
-    let drawH: number;
-    if (imgAspect > boxAspect) {
-      drawW = availW;
-      drawH = availW / imgAspect;
+    if (rect.clipped) {
+      page.pushOperators(
+        pushGraphicsState(),
+        rectangle(cellLeft, availBottom, availW, availH),
+        clip(),
+        endPath(),
+      );
+      page.drawImage(embedded, {
+        x: rect.drawX,
+        y: rect.drawY,
+        width: rect.drawW,
+        height: rect.drawH,
+      });
+      page.pushOperators(popGraphicsState());
     } else {
-      drawH = availH;
-      drawW = availH * imgAspect;
+      page.drawImage(embedded, {
+        x: rect.drawX,
+        y: rect.drawY,
+        width: rect.drawW,
+        height: rect.drawH,
+      });
     }
-
-    const drawX = cellLeft + (availW - drawW) / 2;
-    const drawY = cellBottom + captionH + (availH - drawH) / 2;
-
-    page.drawImage(embedded, {
-      x: drawX,
-      y: drawY,
-      width: drawW,
-      height: drawH,
-    });
 
     // Invisible selectable/searchable OCR layer aligned to image bounds
     if (item.ocrResult && item.ocrResult.words.length > 0) {
       for (const word of item.ocrResult.words) {
         const safeWord = sanitizeWinAnsi(word.text).trim();
         if (!safeWord) continue;
-        const wordX = drawX + word.x * drawW;
-        const wordH = Math.max(4, word.height * drawH);
-        const wordY = drawY + drawH - (word.y + word.height) * drawH;
+        const wordX = rect.drawX + word.x * rect.drawW;
+        const wordH = Math.max(4, word.height * rect.drawH);
+        const wordY = rect.drawY + rect.drawH - (word.y + word.height) * rect.drawH;
         const fontSize = clamp(wordH * 0.85, 4, 48);
 
         page.drawText(safeWord, {
-          x: clamp(wordX, drawX, drawX + drawW - 2),
-          y: clamp(wordY, drawY, drawY + drawH - 2),
+          x: clamp(wordX, cellLeft, cellLeft + availW - 2),
+          y: clamp(wordY, availBottom, availBottom + availH - 2),
           size: fontSize,
           font: fontRegular,
           color: rgb(0, 0, 0),
@@ -353,7 +649,7 @@ async function appendPageGroupToPdf(
       const capWidth = fontRegular.widthOfTextAtSize(caption, capSize);
       page.drawText(caption, {
         x: cellLeft + Math.max(0, (cellW - capWidth) / 2),
-        y: cellBottom + 3,
+        y: cellBottom + 2,
         size: capSize,
         font: fontRegular,
         color: chromeTextColor,
@@ -362,10 +658,10 @@ async function appendPageGroupToPdf(
   }
 
   if (hasHeader) {
-    const headerStr = resolveTemplateText(config.headerText, pageIndex + 1, totalPages, now);
-    const headerSize = 9;
+    const headerStr = resolveTemplateText(config.headerText, pageNumber1Based, totalPages, now);
+    const headerSize = 8.5;
     const headerW = fontRegular.widthOfTextAtSize(headerStr, headerSize);
-    const headerY = dims.height - Math.max(14, marginPt * 0.5 + 8);
+    const headerY = dims.height - Math.max(12, marginPt * 0.5 + 7);
     page.drawText(headerStr, {
       x: Math.max(12, (dims.width - headerW) / 2),
       y: headerY,
@@ -376,10 +672,10 @@ async function appendPageGroupToPdf(
   }
 
   if (hasFooter) {
-    const footerStr = resolveTemplateText(config.footerText, pageIndex + 1, totalPages, now);
-    const footerSize = 9;
+    const footerStr = resolveTemplateText(config.footerText, pageNumber1Based, totalPages, now);
+    const footerSize = 8.5;
     const footerW = fontRegular.widthOfTextAtSize(footerStr, footerSize);
-    const footerY = Math.max(8, marginPt * 0.45);
+    const footerY = Math.max(6, marginPt * 0.45);
     page.drawText(footerStr, {
       x: Math.max(12, (dims.width - footerW) / 2),
       y: footerY,
@@ -410,6 +706,18 @@ async function appendPageGroupToPdf(
     });
   }
 
+  // Optional handwritten signature overlay on targeted page(s)
+  if (signatureImage && config.signature?.enabled) {
+    const shouldSign =
+      config.signature.pageTarget === 'all' ||
+      (config.signature.pageTarget === 'first' && contentPageIndex === 0) ||
+      (config.signature.pageTarget === 'last' && contentPageIndex === totalContentPages - 1);
+
+    if (shouldSign) {
+      drawSignatureOnPage(page, dims.width, dims.height, signatureImage, config.signature, fontRegular, rgb);
+    }
+  }
+
   return embeddedBytesOnPage;
 }
 
@@ -431,13 +739,13 @@ export async function buildPdfFromPayloads(
 
   let totalEmbedded = 0;
   for (let pIdx = 0; pIdx < pageGroups.length; pIdx++) {
-    totalEmbedded += await appendPageGroupToPdf(ctx, pageGroups[pIdx]!, pIdx);
+    totalEmbedded += await appendPageGroupToPdf(ctx, pageGroups[pIdx]!, pIdx, pageGroups.length);
   }
 
   const bytes = await ctx.pdfDoc.save({
     useObjectStreams: totalEmbedded < STREAMING_FAST_SAVE_THRESHOLD_BYTES,
   });
-  return { bytes, pageCount: pageGroups.length };
+  return { bytes, pageCount: ctx.totalPages };
 }
 
 export interface GeneratePdfDependencies {
@@ -468,13 +776,7 @@ export function buildSafePdfFileName(title: string): string {
 }
 
 /**
- * Full end-to-end High-Capacity Smart PDF generator (up to 1 GB):
- * - Streams each page group directly into pdf-lib and frees temporary image
- *   buffers page-by-page to keep peak mobile RAM minimal even on hundreds of photos.
- * - Runs lazy on-demand OCR when enabled (non-fatal fallback if offline).
- * - Iteratively compresses JPEG quality & resolution only if the PDF exceeds
- *   `maxSizeBudgetMb`.
- * - Optionally encrypts on-device with RC4-128 password protection.
+ * Full end-to-end High-Capacity Smart PDF generator (up to 1 GB).
  */
 export async function generateSmartPdf(
   photos: readonly PhotoItem[],
@@ -482,7 +784,7 @@ export async function generateSmartPdf(
   deps: GeneratePdfDependencies = {},
 ): Promise<PdfGenerationResult> {
   if (photos.length === 0) {
-    throw new Error('Seleziona almeno una foto per creare il PDF.');
+    throw new Error('Seleziona almeno un file per creare il PDF.');
   }
 
   const renderFn = deps.renderImage ?? renderPhotoForExport;
@@ -504,19 +806,15 @@ export async function generateSmartPdf(
 
   const effectivePerPage: PhotosPerPage = config.format === 'fit' ? 1 : config.photosPerPage;
   const photoGroups = chunkPages(photos, effectivePerPage);
-  const totalPages = photoGroups.length;
+  const totalContentPages = photoGroups.length;
 
-  /**
-   * Single streaming low-RAM assembly pass: renders only 1 page-group at a time,
-   * embeds immediately into pdfDoc, and releases temporary JPEG bytes before moving on.
-   */
   const runStreamingBuildPass = async (
     quality: number,
     scale: number,
     stage: 'processing-images' | 'compressing',
     runOcrThisPass: boolean,
   ): Promise<{ bytes: Uint8Array; pageCount: number }> => {
-    const ctx = await createPdfRenderContext(totalPages, config, now);
+    const ctx = await createPdfRenderContext(totalContentPages, config, now);
     const targetLongEdge = Math.max(480, Math.round(config.maxLongEdge * scale));
     let processedPhotos = 0;
     let totalEmbeddedBytes = 0;
@@ -535,8 +833,8 @@ export async function generateSmartPdf(
             total: photos.length,
             message:
               stage === 'compressing'
-                ? `Ottimizzazione peso (${Math.round(quality * 100)}%) · foto ${processedPhotos}/${photos.length}`
-                : `Elaborazione pagina ${pIdx + 1}/${totalPages} · foto ${processedPhotos}/${photos.length}`,
+                ? `Ottimizzazione peso (${Math.round(quality * 100)}%) · foglio ${processedPhotos}/${photos.length}`
+                : `Elaborazione pagina ${pIdx + 1}/${totalContentPages} · foglio ${processedPhotos}/${photos.length}`,
             percent:
               stage === 'compressing'
                 ? 72 + Math.round((processedPhotos / photos.length) * 18)
@@ -561,7 +859,7 @@ export async function generateSmartPdf(
                 stage: 'ocr',
                 current: processedPhotos,
                 total: photos.length,
-                message: `OCR foto ${processedPhotos}/${photos.length} (${config.ocr.language})...`,
+                message: `OCR foglio ${processedPhotos}/${photos.length} (${config.ocr.language})...`,
                 percent: Math.round((processedPhotos / photos.length) * 82),
               });
               ocrRes = await Promise.race([
@@ -577,9 +875,7 @@ export async function generateSmartPdf(
                       current: processedPhotos,
                       total: photos.length,
                       message: `${status} (${processedPhotos}/${photos.length})`,
-                      percent: Math.round(
-                        ((processedPhotos - 1 + prog) / photos.length) * 82,
-                      ),
+                      percent: Math.round(((processedPhotos - 1 + prog) / photos.length) * 82),
                     });
                   },
                 ),
@@ -610,8 +906,12 @@ export async function generateSmartPdf(
           });
         }
 
-        totalEmbeddedBytes += await appendPageGroupToPdf(ctx, pagePayloads, pIdx);
-        // Drop reference immediately so GC can reclaim page buffers during huge exports
+        totalEmbeddedBytes += await appendPageGroupToPdf(
+          ctx,
+          pagePayloads,
+          pIdx,
+          totalContentPages,
+        );
         pagePayloads.length = 0;
 
         if ((pIdx + 1) % 4 === 0) {
@@ -635,13 +935,12 @@ export async function generateSmartPdf(
     const bytes = await ctx.pdfDoc.save({
       useObjectStreams: totalEmbeddedBytes < STREAMING_FAST_SAVE_THRESHOLD_BYTES,
     });
-    return { bytes, pageCount: totalPages };
+    return { bytes, pageCount: ctx.totalPages };
   };
 
   let built = await runStreamingBuildPass(currentQuality, currentScale, 'processing-images', true);
   let iterations = 0;
 
-  // Iterative adaptive file-size budget compression loop (runs ONLY if Pass 1 exceeded budget)
   const MAX_ITERATIONS = 7;
   while (
     budgetBytes !== null &&
@@ -727,7 +1026,10 @@ export function estimatePdfSizeBytes(photos: readonly PhotoItem[], config: PdfCo
     estimatedImagesBytes += px * qualityFactor * filterFactor;
   }
 
-  const overheadBytes = 4_800 + Math.ceil(photos.length / config.photosPerPage) * 1_600;
+  const overheadBytes =
+    4_800 +
+    Math.ceil(photos.length / config.photosPerPage) * 1_600 +
+    (config.coverPage?.enabled ? 3_500 : 0);
   const rawEstimate = Math.round(estimatedImagesBytes + overheadBytes);
 
   if (config.maxSizeBudgetMb !== null && config.maxSizeBudgetMb > 0) {

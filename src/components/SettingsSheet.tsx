@@ -276,12 +276,73 @@ export function SettingsSheet({
                 </div>
               </div>
 
+              {/* Image Fit Mode — Anti-border control */}
+              <div>
+                <p
+                  className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em] mb-2"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  Adattamento immagine (Riduzione bordi)
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'smart', label: 'Anti-Bordi' },
+                      { id: 'fill', label: 'Riempi 100%' },
+                      { id: 'contain', label: 'Intera' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = config.imageFit === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        id={`btn-fit-${opt.id}`}
+                        type="button"
+                        onClick={() =>
+                          update({
+                            imageFit: opt.id,
+                            ...(opt.id === 'fill' ? { marginMm: 0 } : {}),
+                          })
+                        }
+                        className="min-h-[44px] px-2 rounded-md text-[12px] font-semibold border cursor-pointer"
+                        style={{
+                          backgroundColor: active ? 'var(--accent)' : 'var(--bg-canvas)',
+                          color: active ? '#FAF8F4' : 'var(--text-primary)',
+                          borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                  &quot;Anti-Bordi&quot; riempie la pagina eliminando le fasce bianche laterali senza
+                  tagliare screenshot lunghi.
+                </p>
+              </div>
+
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label htmlFor="slider-margin-mm" className="text-[13px] font-semibold">
                     Margini pagina
                   </label>
-                  <span className="font-mono-index text-[13px] font-bold">{config.marginMm} mm</span>
+                  <div className="flex items-center gap-2">
+                    {config.marginMm > 0 && (
+                      <button
+                        id="btn-margin-zero"
+                        type="button"
+                        onClick={() => update({ marginMm: 0 })}
+                        className="px-2 py-0.5 rounded-sm font-mono-index text-[10px] font-semibold border cursor-pointer"
+                        style={{ borderColor: 'var(--border-strong)' }}
+                      >
+                        0 mm
+                      </button>
+                    )}
+                    <span className="font-mono-index text-[13px] font-bold">
+                      {config.marginMm} mm
+                    </span>
+                  </div>
                 </div>
                 <input
                   id="slider-margin-mm"

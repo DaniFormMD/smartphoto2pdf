@@ -253,4 +253,68 @@ test.describe('PDF MST Mobile PWA End-to-End', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('executes natural-language command, converts Markdown/CSV/SVG + Note page, and exports PDF with cover', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'share', {
+        value: undefined,
+        configurable: true,
+      });
+    });
+
+    const mdFile = path.join(fixtures.dir, 'appunti.md');
+    const csvFile = path.join(fixtures.dir, 'spese.csv');
+    const svgFile = path.join(fixtures.dir, 'schema.svg');
+
+    fs.writeFileSync(mdFile, '# Appunti Riunione\n- Punto 1\n- Punto 2\nDocumento test.');
+    fs.writeFileSync(csvFile, 'Voce;Importo\nStampa;24,00\nRilegatura;15,50');
+    fs.writeFileSync(
+      svgFile,
+      '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#FAF8F4"/><circle cx="200" cy="150" r="80" fill="#9A3224"/></svg>',
+    );
+
+    await page.goto('/');
+
+    // 1) Type natural-language command
+    await page
+      .locator('#input-nl-command')
+      .fill('A4 senza bordi, titolo "Dossier Universale", copertina "Copertina Dossier", filigrana BOZZA');
+    await page.locator('#btn-run-nl-command').click();
+    await expect(page.locator('#nl-command-applied-pills')).toBeVisible();
+    await expect(page.locator('#nl-command-applied-pills')).toContainText('Senza bordi');
+    await expect(page.locator('#nl-command-applied-pills')).toContainText('Copertina');
+
+    // 2) Upload mixed Markdown + CSV + SVG files directly through universal picker
+    await page.locator('#input-gallery').setInputFiles([mdFile, csvFile, svgFile]);
+    await expect(page.getByTestId('photo-card-0')).toBeVisible();
+    await expect(page.getByTestId('photo-card-2')).toBeVisible();
+
+    // 3) Open Strumenti Hub -> Firma/Note -> insert a custom typed Note page
+    await page.locator('#btn-dock-tools').click();
+    await expect(page.locator('#pdf-tools-sheet-backdrop')).toBeVisible();
+    await page.locator('#btn-tools-tab-sign-note').click();
+    await page.locator('#input-note-title').fill('Note Finali');
+    await page.locator('#input-note-body').fill('Conclusione creata direttamente dentro PDF MST.');
+    await page.locator('#btn-add-note-page').click();
+    await page.locator('#btn-tools-close').click();
+
+    await expect(page.getByTestId('photo-card-3')).toBeVisible();
+
+    // 4) Export PDF -> should have 1 cover page + 4 converted pages = 5 valid pages!
+    const downloadPromise = page.waitForEvent('download');
+    await page.locator('#btn-export-pdf').click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toContain('Dossier_Universale');
+
+    const pdfBytes = fs.readFileSync((await download.path())!);
+    const parsedPdf = await PDFDocument.load(pdfBytes);
+    expect(parsedPdf.getPageCount()).toBe(5);
+
+    expect(pageErrors).toEqual([]);
+  });
 });
