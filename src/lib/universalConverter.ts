@@ -1,5 +1,5 @@
 import type { SourceFileKind } from '../types';
-import { releaseCanvas } from './memoryGuard';
+import { releaseCanvas, releaseImageBitmap } from './memoryGuard';
 
 export interface ConvertedPageFile {
   file: File;
@@ -15,12 +15,14 @@ export interface DocumentBlock {
 /**
  * Full accept string for the unified mobile file picker:
  * Images (JPG, PNG, WEBP, HEIC, HEIF, AVIF, BMP, GIF, SVG, ICO)
- * + Office & Text documents (DOCX, XLSX, CSV, TSV, MD, TXT, JSON, HTML, XML, PDF)
+ * + Office & Text documents (DOCX, XLSX, PPTX, PPT, CSV, TSV, MD, TXT, JSON, HTML, XML, PDF)
  */
 export const UNIVERSAL_ACCEPT_ATTR = [
   'image/*',
   '.jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.bmp,.gif,.svg,.ico',
-  '.docx,.xlsx,.csv,.tsv,.md,.markdown,.txt,.log,.json,.html,.htm,.xml',
+  '.docx,.xlsx,.pptx,.ppt,.ppsx,.pps,.potx,.csv,.tsv,.md,.markdown,.txt,.log,.json,.html,.htm,.xml',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.ms-powerpoint',
   'application/pdf,.pdf',
 ].join(',');
 
@@ -44,7 +46,19 @@ export function getFileExtension(fileName: string): string {
 
 export function classifyUploadedFile(
   file: File,
-): 'image' | 'svg' | 'docx' | 'xlsx' | 'csv' | 'markdown' | 'html' | 'text' | 'pdf' | 'unknown' {
+):
+  | 'image'
+  | 'svg'
+  | 'docx'
+  | 'xlsx'
+  | 'pptx'
+  | 'ppt'
+  | 'csv'
+  | 'markdown'
+  | 'html'
+  | 'text'
+  | 'pdf'
+  | 'unknown' {
   const ext = getFileExtension(file.name);
   const mime = (file.type || '').toLowerCase();
 
@@ -61,6 +75,18 @@ export function classifyUploadedFile(
     mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   ) {
     return 'xlsx';
+  }
+  if (
+    ext === 'pptx' ||
+    ext === 'ppsx' ||
+    ext === 'potx' ||
+    mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+    mime === 'application/vnd.openxmlformats-officedocument.presentationml.slideshow'
+  ) {
+    return 'pptx';
+  }
+  if (ext === 'ppt' || ext === 'pps' || mime === 'application/vnd.ms-powerpoint') {
+    return 'ppt';
   }
   if (ext === 'csv' || ext === 'tsv' || mime === 'text/csv' || mime === 'text/tab-separated-values') {
     return 'csv';
@@ -715,8 +741,649 @@ async function convertSvgToPngFile(svgFile: File): Promise<ConvertedPageFile> {
   }
 }
 
+export interface PresentationSlide {
+  slideNumber: number;
+  title: string;
+  subtitle: string;
+  bullets: Array<{ text: string; level: number }>;
+  tables: string[][][];
+  images: Array<{ bytes: Uint8Array; mimeType: string }>;
+  isWidescreen: boolean;
+}
+
+function guessImageMime(path: string): string {
+  const ext = getFileExtension(path);
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'gif') return 'image/gif';
+  return 'image/jpeg';
+}
+
+function normalizeZipPath(baseDir: string, target: string): string {
+  const raw = target.startsWith('/') ? target.slice(1) : `${baseDir}${target}`;
+  const parts = raw.split('/');
+  const out: string[] = [];
+  for (const p of parts) {
+    if (!p || p === '.') continue;
+    if (p === '..') out.pop();
+    else out.push(p);
+  }
+  return out.join('/');
+}
+
 /**
- * Convert any supported non-PDF file (Image, SVG, DOCX, XLSX, CSV, TSV, MD, HTML, TXT, JSON)
+ * Extract ordered slides (titles, subtitles, multi-level bullets, tables, and embedded images)
+ * from a `.pptx` / `.ppsx` / `.potx` PowerPoint file 100% on-device using lazy-loaded fflate.
+ */
+export async function extractPptxSlides(bytes: Uint8Array): Promise<PresentationSlide[]> {
+  const { unzipSync, strFromU8 } = await import('fflate');
+  const files = unzipSync(bytes);
+
+  // Detect widescreen (16:9) vs standard (4:3) from ppt/presentation.xml
+  let isWidescreen = true;
+  let orderedSlidePaths: string[] = [];
+
+  const presBytes = files['ppt/presentation.xml'];
+  const presRelsBytes = files['ppt/_rels/presentation.xml.rels'];
+  if (presBytes) {
+    const presXml = strFromU8(presBytes);
+    const szMatch = presXml.match(/<p:sldSz\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/i);
+    if (szMatch?.[1] && szMatch[2]) {
+      const cx = Number(szMatch[1]);
+      const cy = Number(szMatch[2]);
+      if (cx > 0 && cy > 0) {
+        isWidescreen = cx / cy >= 1.5;
+      }
+    }
+
+    if (presRelsBytes) {
+      const relsXml = strFromU8(presRelsBytes);
+      const relMap = new Map<string, string>();
+      const relRe = /<Relationship\b[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/gi;
+      let rm: RegExpExecArray | null;
+      while ((rm = relRe.exec(relsXml)) !== null) {
+        relMap.set(rm[1]!, normalizeZipPath('ppt/', rm[2]!));
+      }
+
+      const sldIdRe = /<p:sldId\b[^>]*r:id="([^"]+)"/gi;
+      let sm: RegExpExecArray | null;
+      while ((sm = sldIdRe.exec(presXml)) !== null) {
+        const target = relMap.get(sm[1]!);
+        if (target && files[target]) {
+          orderedSlidePaths.push(target);
+        }
+      }
+    }
+  }
+
+  if (orderedSlidePaths.length === 0) {
+    orderedSlidePaths = Object.keys(files)
+      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  }
+
+  if (orderedSlidePaths.length === 0) {
+    throw new Error('File PowerPoint PPTX non valido (nessuna diapositiva trovata).');
+  }
+
+  const slides: PresentationSlide[] = [];
+
+  for (let i = 0; i < orderedSlidePaths.length; i++) {
+    const slidePath = orderedSlidePaths[i]!;
+    const xml = strFromU8(files[slidePath]!);
+
+    let title = '';
+    let subtitle = '';
+    const bullets: Array<{ text: string; level: number }> = [];
+    const tables: string[][][] = [];
+    const images: Array<{ bytes: Uint8Array; mimeType: string }> = [];
+
+    // 1) Parse shapes (<p:sp>) for title, subtitle, and body paragraphs
+    const spRegex = /<p:sp\b[^>]*>([\s\S]*?)<\/p:sp>/g;
+    let spMatch: RegExpExecArray | null;
+    while ((spMatch = spRegex.exec(xml)) !== null) {
+      const spXml = spMatch[1]!;
+      const phMatch = spXml.match(/<p:ph\b[^>]*type="([^"]+)"/i);
+      const phType = (phMatch?.[1] ?? '').toLowerCase();
+
+      // Skip slide number / footer / date placeholders
+      if (phType === 'sldnum' || phType === 'ftr' || phType === 'dt') continue;
+
+      const paraRe = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g;
+      let pm: RegExpExecArray | null;
+      const shapeParas: Array<{ text: string; level: number }> = [];
+
+      while ((pm = paraRe.exec(spXml)) !== null) {
+        const pInner = pm[1]!;
+        const lvlMatch = pInner.match(/<a:pPr\b[^>]*lvl="(\d+)"/i);
+        const level = lvlMatch?.[1] ? Math.min(3, parseInt(lvlMatch[1], 10)) : 0;
+
+        const tParts: string[] = [];
+        const tRe = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>|<a:br\b[^>]*\/>/g;
+        let tm: RegExpExecArray | null;
+        while ((tm = tRe.exec(pInner)) !== null) {
+          if (tm[0].startsWith('<a:br')) tParts.push(' ');
+          else if (tm[1]) tParts.push(decodeXmlEntities(tm[1]));
+        }
+
+        const lineText = tParts.join('').replace(/\s+/g, ' ').trim();
+        if (lineText) {
+          shapeParas.push({ text: lineText, level });
+        }
+      }
+
+      if (shapeParas.length === 0) continue;
+
+      if ((phType === 'title' || phType === 'ctrtitle') && !title) {
+        title = shapeParas.map((p) => p.text).join(' ');
+      } else if (phType === 'subtitle' && !subtitle) {
+        subtitle = shapeParas.map((p) => p.text).join(' ');
+      } else {
+        for (const p of shapeParas) {
+          if (!title && i === 0 && bullets.length === 0 && p.text.length <= 90) {
+            title = p.text;
+          } else if (!title && bullets.length === 0 && shapeParas.length === 1 && p.text.length <= 80) {
+            title = p.text;
+          } else {
+            bullets.push(p);
+          }
+        }
+      }
+    }
+
+    // 2) Parse tables (<a:tbl>) inside graphic frames
+    const tblRe = /<a:tbl\b[^>]*>([\s\S]*?)<\/a:tbl>/g;
+    let tblMatch: RegExpExecArray | null;
+    while ((tblMatch = tblRe.exec(xml)) !== null) {
+      const rows: string[][] = [];
+      const trRe = /<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/g;
+      let trm: RegExpExecArray | null;
+      while ((trm = trRe.exec(tblMatch[1]!)) !== null) {
+        const rowCells: string[] = [];
+        const tcRe = /<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/g;
+        let tcm: RegExpExecArray | null;
+        while ((tcm = tcRe.exec(trm[1]!)) !== null) {
+          const cellParts: string[] = [];
+          const tRe = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g;
+          let tm: RegExpExecArray | null;
+          while ((tm = tRe.exec(tcm[1]!)) !== null) {
+            if (tm[1]) cellParts.push(decodeXmlEntities(tm[1]));
+          }
+          rowCells.push(cellParts.join(' ').replace(/\s+/g, ' ').trim());
+        }
+        if (rowCells.some((c) => c.length > 0)) rows.push(rowCells);
+      }
+      if (rows.length > 0) tables.push(rows);
+    }
+
+    // 3) Resolve embedded media images referenced by this slide
+    const slideName = slidePath.split('/').pop() ?? '';
+    const relsPath = `ppt/slides/_rels/${slideName}.rels`;
+    const slideRelsBytes = files[relsPath];
+    if (slideRelsBytes) {
+      const slideRelsXml = strFromU8(slideRelsBytes);
+      const relTargetMap = new Map<string, string>();
+      const relRe = /<Relationship\b[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/gi;
+      let rm: RegExpExecArray | null;
+      while ((rm = relRe.exec(slideRelsXml)) !== null) {
+        const resolved = normalizeZipPath('ppt/slides/', rm[2]!);
+        relTargetMap.set(rm[1]!, resolved);
+      }
+
+      const embedRe = /r:embed="([^"]+)"/gi;
+      const seenPaths = new Set<string>();
+      let em: RegExpExecArray | null;
+      while ((em = embedRe.exec(xml)) !== null) {
+        const mediaPath = relTargetMap.get(em[1]!);
+        if (!mediaPath || seenPaths.has(mediaPath)) continue;
+        const ext = getFileExtension(mediaPath);
+        if (!['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) continue;
+        const mediaBytes = files[mediaPath];
+        if (mediaBytes && mediaBytes.byteLength > 64) {
+          seenPaths.add(mediaPath);
+          images.push({ bytes: mediaBytes, mimeType: guessImageMime(mediaPath) });
+        }
+      }
+    }
+
+    slides.push({
+      slideNumber: i + 1,
+      title: title || `Slide ${i + 1}`,
+      subtitle,
+      bullets,
+      tables,
+      images,
+      isWidescreen,
+    });
+  }
+
+  return slides;
+}
+
+/**
+ * Pure-TS OLE2 / CFBF reader to extract the `"PowerPoint Document"` binary stream from legacy `.ppt` files.
+ */
+function readOle2PowerPointStream(bytes: Uint8Array): Uint8Array | null {
+  if (bytes.byteLength < 512) return null;
+  // Check OLE2 magic header D0 CF 11 E0 A1 B1 1A E1
+  const magic = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+  for (let i = 0; i < 8; i++) {
+    if (bytes[i] !== magic[i]) return null;
+  }
+
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sectorShift = dv.getUint16(30, true);
+  const sectorSize = 1 << Math.max(9, Math.min(12, sectorShift));
+  const firstDirSector = dv.getInt32(48, true);
+  const miniStreamCutoff = dv.getUint32(56, true) || 4096;
+  const firstMiniFatSector = dv.getInt32(60, true);
+
+  const sectorOffset = (sec: number) => (sec + 1) * sectorSize;
+
+  // Build FAT from DIFAT entries in header (up to 109 FAT sectors -> covers > 50 MB files)
+  const fat: number[] = [];
+  for (let i = 0; i < 109; i++) {
+    const fatSec = dv.getInt32(76 + i * 4, true);
+    if (fatSec < 0) break;
+    const off = sectorOffset(fatSec);
+    if (off + sectorSize > bytes.byteLength) break;
+    for (let j = 0; j < sectorSize; j += 4) {
+      fat.push(dv.getInt32(off + j, true));
+    }
+  }
+
+  const readChain = (startSec: number, maxLen?: number): Uint8Array => {
+    const chunks: Uint8Array[] = [];
+    let curr = startSec;
+    let total = 0;
+    const visited = new Set<number>();
+    while (curr >= 0 && curr < fat.length && !visited.has(curr)) {
+      visited.add(curr);
+      const off = sectorOffset(curr);
+      if (off + sectorSize > bytes.byteLength) break;
+      chunks.push(bytes.subarray(off, off + sectorSize));
+      total += sectorSize;
+      if (maxLen !== undefined && total >= maxLen) break;
+      curr = fat[curr]!;
+    }
+    const out = new Uint8Array(maxLen !== undefined ? Math.min(total, maxLen) : total);
+    let pos = 0;
+    for (const c of chunks) {
+      const len = Math.min(c.byteLength, out.byteLength - pos);
+      if (len <= 0) break;
+      out.set(c.subarray(0, len), pos);
+      pos += len;
+    }
+    return out;
+  };
+
+  const dirBytes = readChain(firstDirSector);
+  const dirDv = new DataView(dirBytes.buffer, dirBytes.byteOffset, dirBytes.byteLength);
+
+  let rootStartSec = -1;
+  let rootSize = 0;
+  let pptEntry: { startSec: number; size: number } | null = null;
+
+  for (let off = 0; off + 128 <= dirBytes.byteLength; off += 128) {
+    const nameLen = dirDv.getUint16(off + 64, true);
+    const entryType = dirBytes[off + 66]!;
+    if (entryType === 0 || nameLen < 2 || nameLen > 64) continue;
+    let name = '';
+    for (let k = 0; k < nameLen - 2; k += 2) {
+      name += String.fromCharCode(dirDv.getUint16(off + k, true));
+    }
+    const startSec = dirDv.getInt32(off + 116, true);
+    const size = dirDv.getUint32(off + 120, true);
+    if (entryType === 5) {
+      rootStartSec = startSec;
+      rootSize = size;
+    } else if (name === 'PowerPoint Document') {
+      pptEntry = { startSec, size };
+    }
+  }
+
+  if (!pptEntry || pptEntry.size <= 0) return null;
+
+  if (pptEntry.size < miniStreamCutoff && rootStartSec >= 0 && firstMiniFatSector >= 0) {
+    const miniStream = readChain(rootStartSec, rootSize);
+    const miniFatBytes = readChain(firstMiniFatSector);
+    const miniFatDv = new DataView(
+      miniFatBytes.buffer,
+      miniFatBytes.byteOffset,
+      miniFatBytes.byteLength,
+    );
+    const miniFat: number[] = [];
+    for (let i = 0; i + 4 <= miniFatBytes.byteLength; i += 4) {
+      miniFat.push(miniFatDv.getInt32(i, true));
+    }
+    const out = new Uint8Array(pptEntry.size);
+    let curr = pptEntry.startSec;
+    let pos = 0;
+    const visited = new Set<number>();
+    while (curr >= 0 && curr < miniFat.length && pos < out.byteLength && !visited.has(curr)) {
+      visited.add(curr);
+      const off = curr * 64;
+      if (off + 64 > miniStream.byteLength) break;
+      const len = Math.min(64, out.byteLength - pos);
+      out.set(miniStream.subarray(off, off + len), pos);
+      pos += len;
+      curr = miniFat[curr]!;
+    }
+    return out;
+  }
+
+  return readChain(pptEntry.startSec, pptEntry.size);
+}
+
+/**
+ * Extract slides & text from legacy PowerPoint 97-2003 binary `.ppt` / `.pps` files on-device.
+ * Parses MS-PPT binary records (`TextHeaderAtom`, `TextCharsAtom` UTF-16LE, `TextBytesAtom` Latin-1).
+ */
+export function extractLegacyPptSlides(bytes: Uint8Array): PresentationSlide[] {
+  const stream = readOle2PowerPointStream(bytes) ?? bytes;
+  const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+
+  interface RawTextAtom {
+    textType: number;
+    text: string;
+  }
+  const atoms: RawTextAtom[] = [];
+  let lastTextType = 1; // 0 = Title, 6 = CenterTitle, 1 = Body, 2 = Notes
+
+  const walkRecords = (start: number, end: number, depth: number) => {
+    if (depth > 16) return;
+    let offset = start;
+    while (offset + 8 <= end) {
+      const verInst = dv.getUint16(offset, true);
+      const recVer = verInst & 0x0f;
+      const recType = dv.getUint16(offset + 2, true);
+      const recLen = dv.getUint32(offset + 4, true);
+      const bodyStart = offset + 8;
+      const bodyEnd = bodyStart + recLen;
+      if (recLen > end - bodyStart || bodyEnd > end) {
+        offset += 2;
+        continue;
+      }
+
+      if (recVer === 0x0f) {
+        // Container record: recurse into children
+        walkRecords(bodyStart, bodyEnd, depth + 1);
+      } else if (recType === 0x0ff0 && recLen >= 4) {
+        // TextHeaderAtom
+        lastTextType = dv.getUint32(bodyStart, true);
+      } else if (recType === 0x0fa0 && recLen >= 2) {
+        // TextCharsAtom (UTF-16LE)
+        let str = '';
+        for (let p = bodyStart; p + 1 < bodyEnd; p += 2) {
+          const code = dv.getUint16(p, true);
+          str += code === 0x0b || code === 0x0d ? '\n' : String.fromCharCode(code);
+        }
+        const cleaned = str.split(String.fromCharCode(0)).join('').trim();
+        if (cleaned) atoms.push({ textType: lastTextType, text: cleaned });
+      } else if (recType === 0x0fa8 && recLen >= 1) {
+        // TextBytesAtom (Latin-1 / Windows-1252)
+        let str = '';
+        for (let p = bodyStart; p < bodyEnd; p++) {
+          const code = stream[p]!;
+          str += code === 0x0b || code === 0x0d ? '\n' : String.fromCharCode(code);
+        }
+        const cleaned = str.split(String.fromCharCode(0)).join('').trim();
+        if (cleaned) atoms.push({ textType: lastTextType, text: cleaned });
+      }
+
+      offset = bodyEnd;
+    }
+  };
+
+  walkRecords(0, stream.byteLength, 0);
+
+  // Group extracted atoms into slides: each Title (0 or 6) opens a new slide
+  const slides: PresentationSlide[] = [];
+  let current: PresentationSlide | null = null;
+
+  for (const atom of atoms) {
+    // Skip presenter notes (type 2) and master placeholders
+    if (atom.textType === 2 || atom.text.includes('Click to edit Master')) continue;
+
+    const lines = atom.text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) continue;
+
+    const isTitle = atom.textType === 0 || atom.textType === 6;
+    if (isTitle || !current) {
+      current = {
+        slideNumber: slides.length + 1,
+        title: isTitle ? lines.join(' ') : `Slide ${slides.length + 1}`,
+        subtitle: '',
+        bullets: isTitle ? [] : lines.map((text) => ({ text, level: 0 })),
+        tables: [],
+        images: [],
+        isWidescreen: false,
+      };
+      slides.push(current);
+    } else if (atom.textType === 5 && !current.subtitle) {
+      current.subtitle = lines.join(' ');
+    } else {
+      for (const line of lines) {
+        current.bullets.push({ text: line, level: 0 });
+      }
+    }
+  }
+
+  if (slides.length === 0) {
+    throw new Error(
+      'Nessun testo leggibile trovato nel file .ppt binario. Salvalo come .pptx o PDF se protetto.',
+    );
+  }
+  return slides;
+}
+
+/**
+ * Render PowerPoint slides onto crisp archival landscape PNG pages ready for PDF MST.
+ */
+async function renderPresentationSlidesToFiles(
+  slides: readonly PresentationSlide[],
+  fileName: string,
+  sourceKind: 'pptx' | 'ppt',
+): Promise<ConvertedPageFile[]> {
+  const results: ConvertedPageFile[] = [];
+  const baseName = fileName.replace(/\.(pptx|ppt|ppsx|pps|potx)$/i, '') || 'Presentazione';
+  const total = slides.length;
+
+  for (let i = 0; i < total; i++) {
+    const slide = slides[i]!;
+    const W = slide.isWidescreen ? 1920 : 1600;
+    const H = slide.isWidescreen ? 1080 : 1200;
+    const padX = 110;
+    const padTop = 96;
+    const padBottom = 86;
+
+    const canvas = document.createElement('canvas');
+    const bitmaps: ImageBitmap[] = [];
+
+    try {
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d')!;
+
+      // Matte archival ivory slide stock
+      ctx.fillStyle = '#FAF8F4';
+      ctx.fillRect(0, 0, W, H);
+
+      // Subtle editorial top accent rule
+      ctx.fillStyle = '#9A3224';
+      ctx.fillRect(padX, 46, 72, 6);
+
+      // Slide header metadata
+      ctx.font = '600 22px "SF Mono", ui-monospace, monospace';
+      ctx.fillStyle = '#7C756B';
+      ctx.fillText(
+        `${baseName.toUpperCase().slice(0, 44)}`,
+        padX + 92,
+        56,
+      );
+      const slideIdxText = `${String(i + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
+      const idxW = ctx.measureText(slideIdxText).width;
+      ctx.fillText(slideIdxText, W - padX - idxW, 56);
+
+      // Hairline separator under top chrome
+      ctx.fillStyle = 'rgba(24, 23, 21, 0.14)';
+      ctx.fillRect(padX, 74, W - padX * 2, 1.5);
+
+      // Decode up to 2 embedded slide images safely
+      for (const img of slide.images.slice(0, 2)) {
+        try {
+          if (typeof createImageBitmap !== 'undefined') {
+            const copy = new Uint8Array(img.bytes.byteLength);
+            copy.set(img.bytes);
+            const bm = await createImageBitmap(new Blob([copy], { type: img.mimeType }));
+            bitmaps.push(bm);
+          }
+        } catch {
+          // Skip undecodable image formats gracefully
+        }
+      }
+
+      const hasTextContent = slide.bullets.length > 0 || slide.tables.length > 0;
+      const isCoverSlide = i === 0 && !hasTextContent && bitmaps.length === 0;
+
+      if (isCoverSlide) {
+        // Centered editorial title cover slide
+        ctx.fillStyle = '#181715';
+        ctx.font = '700 68px "Iowan Old Style", Georgia, serif';
+        const titleLines = wrapTextLines(ctx, slide.title, W - padX * 2);
+        let ty = H * 0.44 - (titleLines.length - 1) * 38;
+        for (const line of titleLines.slice(0, 4)) {
+          ctx.fillText(line, padX, ty);
+          ty += 82;
+        }
+        if (slide.subtitle) {
+          ctx.fillStyle = '#57524B';
+          ctx.font = '400 34px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+          const subLines = wrapTextLines(ctx, slide.subtitle, W - padX * 2);
+          ty += 16;
+          for (const sl of subLines.slice(0, 3)) {
+            ctx.fillText(sl, padX, ty);
+            ty += 46;
+          }
+        }
+      } else {
+        // Standard content slide
+        let y = padTop + 54;
+        ctx.fillStyle = '#181715';
+        ctx.font = '700 48px "Iowan Old Style", Georgia, serif';
+        const titleLines = wrapTextLines(ctx, slide.title, W - padX * 2);
+        for (const line of titleLines.slice(0, 2)) {
+          ctx.fillText(line, padX, y);
+          y += 58;
+        }
+
+        if (slide.subtitle) {
+          ctx.fillStyle = '#57524B';
+          ctx.font = '500 28px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+          const subLines = wrapTextLines(ctx, slide.subtitle, W - padX * 2);
+          for (const sl of subLines.slice(0, 2)) {
+            ctx.fillText(sl, padX, y);
+            y += 38;
+          }
+        }
+
+        y += 22;
+
+        // Split 2-column layout when slide has both text and embedded images
+        const twoCol = bitmaps.length > 0 && hasTextContent;
+        const textMaxW = twoCol ? Math.round((W - padX * 2) * 0.54) : W - padX * 2;
+        const contentTopY = y;
+
+        // Draw bullets
+        for (const b of slide.bullets) {
+          if (y > H - padBottom - 24) break;
+          const indent = b.level * 36;
+          const bulletFontSize = b.level === 0 ? 30 : 26;
+          ctx.font = `400 ${bulletFontSize}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
+          ctx.fillStyle = '#9A3224';
+          ctx.fillText(b.level === 0 ? '▪' : '–', padX + indent, y);
+
+          ctx.fillStyle = '#181715';
+          const wrapped = wrapTextLines(ctx, b.text, textMaxW - indent - 34);
+          for (const wl of wrapped) {
+            if (y > H - padBottom - 16) break;
+            ctx.fillText(wl, padX + indent + 30, y);
+            y += bulletFontSize + 14;
+          }
+          y += 8;
+        }
+
+        // Draw first table cleanly if present
+        if (slide.tables.length > 0 && y < H - padBottom - 80) {
+          const table = slide.tables[0]!;
+          const numCols = Math.max(1, Math.min(8, Math.max(...table.map((r) => r.length))));
+          const colW = textMaxW / numCols;
+          const rowH = 44;
+          for (let rIdx = 0; rIdx < table.length && y + rowH < H - padBottom; rIdx++) {
+            const row = table[rIdx]!;
+            ctx.fillStyle = rIdx === 0 ? '#181715' : rIdx % 2 === 1 ? '#F2EFE9' : '#FAF8F4';
+            ctx.fillRect(padX, y, textMaxW, rowH);
+            ctx.strokeStyle = 'rgba(24, 23, 21, 0.16)';
+            ctx.strokeRect(padX, y, textMaxW, rowH);
+
+            ctx.fillStyle = rIdx === 0 ? '#FAF8F4' : '#181715';
+            ctx.font = `${rIdx === 0 ? '700' : '400'} 21px -apple-system, Arial, sans-serif`;
+            for (let c = 0; c < numCols; c++) {
+              const val = (row[c] ?? '').slice(0, 32);
+              ctx.fillText(val, padX + c * colW + 10, y + 29, colW - 20);
+            }
+            y += rowH;
+          }
+        }
+
+        // Draw embedded images
+        if (bitmaps.length > 0) {
+          const imgAreaX = twoCol ? padX + textMaxW + 44 : padX;
+          const imgAreaW = twoCol ? W - padX - imgAreaX : W - padX * 2;
+          const imgAreaY = contentTopY - 12;
+          const imgAreaH = H - padBottom - imgAreaY;
+
+          const slotH = bitmaps.length > 1 ? (imgAreaH - 24) / 2 : imgAreaH;
+          for (let bIdx = 0; bIdx < bitmaps.length; bIdx++) {
+            const bm = bitmaps[bIdx]!;
+            const sy = imgAreaY + bIdx * (slotH + 24);
+            const scale = Math.min(imgAreaW / bm.width, slotH / bm.height);
+            const drawW = Math.round(bm.width * scale);
+            const drawH = Math.round(bm.height * scale);
+            const dx = imgAreaX + Math.round((imgAreaW - drawW) / 2);
+            const dy = sy + Math.round((slotH - drawH) / 2);
+            ctx.drawImage(bm, dx, dy, drawW, drawH);
+          }
+        }
+      }
+
+      // Bottom subtle colophon rule
+      ctx.fillStyle = 'rgba(24, 23, 21, 0.12)';
+      ctx.fillRect(padX, H - 56, W - padX * 2, 1);
+
+      const pngFile = await canvasToFile(
+        canvas,
+        `${baseName}_slide_${String(i + 1).padStart(2, '0')}.png`,
+      );
+      results.push({
+        file: pngFile,
+        sourceKind,
+        detectedChapterTitle: slide.title,
+      });
+    } finally {
+      for (const bm of bitmaps) releaseImageBitmap(bm);
+      releaseCanvas(canvas);
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Convert any supported non-PDF file (Image, SVG, DOCX, XLSX, PPTX, PPT, CSV, TSV, MD, HTML, TXT, JSON)
  * into one or more image `File` pages ready for the PDF MST workspace.
  */
 export async function convertAnyFileToPageFiles(file: File): Promise<ConvertedPageFile[]> {
@@ -744,6 +1411,16 @@ export async function convertAnyFileToPageFiles(file: File): Promise<ConvertedPa
       all.push(...converted);
     }
     return all;
+  }
+  if (kind === 'pptx') {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const slides = await extractPptxSlides(bytes);
+    return renderPresentationSlidesToFiles(slides, file.name, 'pptx');
+  }
+  if (kind === 'ppt') {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const slides = extractLegacyPptSlides(bytes);
+    return renderPresentationSlidesToFiles(slides, file.name, 'ppt');
   }
   if (kind === 'csv') {
     const text = await file.text();

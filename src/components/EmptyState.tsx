@@ -26,8 +26,8 @@ export function EmptyState({
             Crea, modifica e comprimi i tuoi PDF dal telefono.
           </h2>
           <p className="text-[13.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-            Tutto resta sul dispositivo, senza account né server. Supporta foto, Word, Excel, CSV,
-            Markdown, HTML, SVG e PDF fino a 1 GB.
+            Tutto resta sul dispositivo, senza account né server. Supporta foto, Word, Excel,
+            PowerPoint (PPT/PPTX), CSV, Markdown, HTML, SVG e PDF fino a 1 GB.
           </p>
         </div>
 
@@ -117,7 +117,7 @@ export function EmptyState({
           <span className="min-w-0">
             <span className="block text-[13.5px] font-bold leading-tight">Taglia PDF</span>
             <span className="block text-[11.5px] mt-0.5 leading-snug" style={{ color: 'var(--text-muted)' }}>
-              Dividi per capitoli o intervalli
+              Chat per capitoli, contesto o pagine
             </span>
           </span>
         </button>

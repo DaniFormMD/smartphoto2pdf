@@ -4,6 +4,7 @@ import type {
   PhotoItem,
   SplitPartOutput,
 } from '../types';
+import { analyzePdfBook, type BookAnalysis } from './pdfBookAnalyzer';
 import { buildSafePdfFileName, generateSmartPdf, type GeneratePdfDependencies } from './pdfEngine';
 
 export interface ExistingPdfInspection {
@@ -14,6 +15,7 @@ export interface ExistingPdfInspection {
   pageDimensions: Array<{ width: number; height: number; isLandscape: boolean }>;
   suggestedChapters: ChapterSegment[];
   detectionSummary: string;
+  bookAnalysis: BookAnalysis | null;
 }
 
 /**
@@ -156,6 +158,7 @@ export function buildFixedChunkRanges(totalPages: number, pagesPerPart: number):
 export async function inspectExistingPdf(
   pdfBytes: Uint8Array,
   fileName: string,
+  onProgress?: (done: number, total: number, message: string) => void,
 ): Promise<ExistingPdfInspection> {
   const { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFString } =
     await import('pdf-lib');
@@ -173,7 +176,28 @@ export async function inspectExistingPdf(
     };
   });
 
-  // Map PDF page object refs -> 1-based page numbers for resolving /Outlines destinations
+  // Primary path: Deep on-device Book & Context Analysis via pdf.js (reads outlines + full page text + font headings + TF-IDF context shifts)
+  let bookAnalysis: BookAnalysis | null = null;
+  try {
+    bookAnalysis = await analyzePdfBook(pdfBytes, pageDimensions, onProgress);
+  } catch {
+    bookAnalysis = null;
+  }
+
+  if (bookAnalysis && bookAnalysis.chapters.length > 0) {
+    return {
+      fileName,
+      pageCount,
+      sizeBytes: pdfBytes.byteLength,
+      isEncrypted: doc.isEncrypted,
+      pageDimensions,
+      suggestedChapters: bookAnalysis.chapters,
+      detectionSummary: bookAnalysis.summary,
+      bookAnalysis,
+    };
+  }
+
+  // Fallback path if pdf.js cannot parse a malformed PDF: inspect pdf-lib native /Outlines
   const refToPageNum = new Map<string, number>();
   for (let i = 0; i < pages.length; i++) {
     const ref = pages[i]!.ref;
@@ -209,7 +233,6 @@ export async function inspectExistingPdf(
           title = rawTitle.decodeText().trim();
         }
 
-        // Resolve target page from /Dest or /A -> /D
         let destObj = itemObj.get(PDFName.of('Dest'));
         if (!destObj) {
           const actionVal = itemObj.get(PDFName.of('A'));
@@ -230,7 +253,7 @@ export async function inspectExistingPdf(
         }
 
         if (title && targetPage !== null && targetPage >= 1 && targetPage <= pageCount) {
-          bookmarkStarts.push({ title: title.slice(0, 48), page: targetPage });
+          bookmarkStarts.push({ title: title.slice(0, 64), page: targetPage });
         }
 
         itemRef = itemObj.get(PDFName.of('Next'));
@@ -266,41 +289,16 @@ export async function inspectExistingPdf(
     });
     detectionSummary = `Rilevati ${suggestedChapters.length} capitoli dai segnalibri del PDF.`;
   } else {
-    // Detect structural page format / orientation transitions
-    const formatBreaks: number[] = [];
-    for (let i = 1; i < pageDimensions.length; i++) {
-      const prev = pageDimensions[i - 1]!;
-      const curr = pageDimensions[i]!;
-      const sizeChanged =
-        Math.abs(prev.width - curr.width) > 25 || Math.abs(prev.height - curr.height) > 25;
-      if (sizeChanged || prev.isLandscape !== curr.isLandscape) {
-        formatBreaks.push(i);
-      }
-    }
-
-    if (formatBreaks.length > 0 && formatBreaks.length <= 24) {
-      suggestedChapters = buildRangesFromCutPoints(pageCount, formatBreaks).map((seg, idx) => ({
-        ...seg,
-        title: `Sezione ${idx + 1} (${pageDimensions[seg.startPage - 1]?.isLandscape ? 'Orizz.' : 'Vert.'})`,
-        reason: 'Cambio formato / orientamento pagina',
-      }));
-      detectionSummary = `Rilevate ${suggestedChapters.length} sezioni dai cambi di formato/orientamento.`;
-    } else if (pageCount >= 4) {
-      const defaultChunk = pageCount >= 40 ? 10 : Math.ceil(pageCount / 2);
-      suggestedChapters = buildFixedChunkRanges(pageCount, defaultChunk);
-      detectionSummary = `Nessun segnalibro nativo: proposta divisione bilanciata in ${suggestedChapters.length} parti.`;
-    } else {
-      suggestedChapters = [
-        {
-          id: 'single-1',
-          title: 'Documento completo',
-          startPage: 1,
-          endPage: Math.max(1, pageCount),
-          reason: 'Documento breve',
-        },
-      ];
-      detectionSummary = `PDF di ${pageCount} pagine pronto per taglio manuale.`;
-    }
+    suggestedChapters = [
+      {
+        id: 'single-1',
+        title: 'Documento completo',
+        startPage: 1,
+        endPage: Math.max(1, pageCount),
+        reason: 'Usa la chat o il taglio manuale per scegliere capitoli e intervalli',
+      },
+    ];
+    detectionSummary = `PDF di ${pageCount} pagine pronto per taglio via chat o manuale.`;
   }
 
   return {
@@ -311,6 +309,7 @@ export async function inspectExistingPdf(
     pageDimensions,
     suggestedChapters,
     detectionSummary,
+    bookAnalysis: null,
   };
 }
 
@@ -343,12 +342,25 @@ export async function splitExistingPdfBytes(
     const seg = segments[i]!;
     onProgress?.(i + 1, segments.length);
 
-    const start = Math.max(1, Math.min(totalPages, seg.startPage));
-    const end = Math.max(start, Math.min(totalPages, seg.endPage));
     const indices: number[] = [];
-    for (let p = start; p <= end; p++) {
-      indices.push(p - 1);
+    let start = Math.max(1, Math.min(totalPages, seg.startPage));
+    let end = Math.max(start, Math.min(totalPages, seg.endPage));
+
+    if (seg.pageNumbers && seg.pageNumbers.length > 0) {
+      const uniqueValid = [...new Set(seg.pageNumbers)]
+        .filter((p) => p >= 1 && p <= totalPages)
+        .sort((a, b) => a - b);
+      for (const p of uniqueValid) indices.push(p - 1);
+      if (uniqueValid.length > 0) {
+        start = uniqueValid[0]!;
+        end = uniqueValid[uniqueValid.length - 1]!;
+      }
+    } else {
+      for (let p = start; p <= end; p++) {
+        indices.push(p - 1);
+      }
     }
+    if (indices.length === 0) continue;
 
     const partDoc = await PDFDocument.create();
     partDoc.setTitle(`${baseTitle} — ${seg.title}`);
@@ -397,9 +409,24 @@ export async function splitPhotosIntoPdfs(
 
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i]!;
-    const startIdx = Math.max(0, Math.min(photos.length - 1, seg.startPage - 1));
-    const endIdx = Math.max(startIdx, Math.min(photos.length - 1, seg.endPage - 1));
-    const slice = photos.slice(startIdx, endIdx + 1);
+    let slice: PhotoItem[];
+    let startPageNum: number;
+    let endPageNum: number;
+
+    if (seg.pageNumbers && seg.pageNumbers.length > 0) {
+      const validPages = [...new Set(seg.pageNumbers)]
+        .filter((p) => p >= 1 && p <= photos.length)
+        .sort((a, b) => a - b);
+      slice = validPages.map((p) => photos[p - 1]!).filter(Boolean);
+      startPageNum = validPages[0] ?? 1;
+      endPageNum = validPages[validPages.length - 1] ?? startPageNum;
+    } else {
+      const startIdx = Math.max(0, Math.min(photos.length - 1, seg.startPage - 1));
+      const endIdx = Math.max(startIdx, Math.min(photos.length - 1, seg.endPage - 1));
+      slice = photos.slice(startIdx, endIdx + 1);
+      startPageNum = startIdx + 1;
+      endPageNum = endIdx + 1;
+    }
     if (slice.length === 0) continue;
 
     const partConfig: PdfConfig = {
@@ -425,8 +452,8 @@ export async function splitPhotosIntoPdfs(
       id: seg.id,
       title: seg.title,
       fileName: buildPartFileName(baseTitle, i, seg.title),
-      startPage: startIdx + 1,
-      endPage: endIdx + 1,
+      startPage: startPageNum,
+      endPage: endPageNum,
       pageCount: generated.pageCount,
       bytes: generated.bytes,
       sizeBytes: generated.sizeBytes,

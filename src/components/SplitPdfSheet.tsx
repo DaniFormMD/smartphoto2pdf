@@ -6,8 +6,11 @@ import {
   Download,
   FileUp,
   Loader2,
+  MessageSquareText,
   Scissors,
+  SendHorizontal,
   Share2,
+  Trash2,
   X,
 } from 'lucide-react';
 import { formatBytes, createTrackedObjectUrl, revokeTrackedObjectUrl } from '../lib/memoryGuard';
@@ -27,14 +30,26 @@ import {
   triggerBlobDownload,
 } from '../lib/shareExport';
 import { detectChaptersFromPhotos } from '../lib/smartOrderEngine';
+import {
+  buildBookWelcomeMessage,
+  buildInitialChatQuickReplies,
+  processSplitChatMessage,
+} from '../lib/splitChatEngine';
 import type { ChapterSegment, PdfConfig, PhotoItem, SplitPartOutput } from '../types';
 
 type SplitSource = 'photos' | 'pdf-file';
-type SplitMode = 'auto' | 'manual';
+type SplitMode = 'chat' | 'auto' | 'manual';
 type ManualSubMode = 'scissors' | 'ranges' | 'every-n';
 
 interface SplitPartView extends SplitPartOutput {
   blobUrl: string;
+}
+
+interface ChatMessage {
+  id: string;
+  role: 'assistant' | 'user';
+  text: string;
+  matchedSegments?: ChapterSegment[] | null;
 }
 
 interface SplitPdfSheetProps {
@@ -46,6 +61,32 @@ interface SplitPdfSheetProps {
   onNotify: (kind: 'info' | 'success' | 'error', message: string) => void;
 }
 
+/** Render simple **bold** and *italic* markers safely without dangerouslySetInnerHTML */
+function renderFormattedChatLine(line: string, lineIdx: number) {
+  const parts = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
+  return (
+    <span key={lineIdx} className="block">
+      {parts.map((part, i) => {
+        if (part.startsWith('**') && part.endsWith('**')) {
+          return (
+            <strong key={i} className="font-bold">
+              {part.slice(2, -2)}
+            </strong>
+          );
+        }
+        if (part.startsWith('*') && part.endsWith('*')) {
+          return (
+            <em key={i} className="italic opacity-90">
+              {part.slice(1, -1)}
+            </em>
+          );
+        }
+        return <span key={i}>{part}</span>;
+      })}
+    </span>
+  );
+}
+
 export function SplitPdfSheet({
   isOpen,
   photos,
@@ -55,19 +96,25 @@ export function SplitPdfSheet({
   onNotify,
 }: SplitPdfSheetProps) {
   const [sourceChoice, setSourceChoice] = useState<SplitSource | null>(null);
-  const [mode, setMode] = useState<SplitMode>('auto');
+  const [mode, setMode] = useState<SplitMode>('chat');
   const [manualSubMode, setManualSubMode] = useState<ManualSubMode>('scissors');
 
   // Uploaded existing PDF state
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfInfo, setPdfInfo] = useState<ExistingPdfInspection | null>(null);
   const [isLoadingPdf, setIsLoadingPdf] = useState(false);
+  const [loadProgressMsg, setLoadProgressMsg] = useState('');
 
-  // User edits layered over derived defaults (eliminates cascading useEffect setState)
+  // User edits layered over derived defaults
   const [chapterEdits, setChapterEdits] = useState<ChapterSegment[] | null>(null);
   const [cutAfterEdits, setCutAfterEdits] = useState<number[] | null>(null);
   const [manualRangesEdit, setManualRangesEdit] = useState<string | null>(null);
   const [everyN, setEveryN] = useState(5);
+
+  // Interactive Chat state
+  const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [customQuickReplies, setCustomQuickReplies] = useState<string[] | null>(null);
 
   // Split execution & output results
   const [isSplitting, setIsSplitting] = useState(false);
@@ -77,6 +124,7 @@ export function SplitPdfSheet({
   const [zipFileName, setZipFileName] = useState('PDF_MST_Capitoli.zip');
 
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
   const resultsRef = useRef<SplitPartView[]>([]);
   const zipUrlRef = useRef<string | null>(null);
   const canShare = useMemo(() => supportsNativeFileShare(), []);
@@ -95,6 +143,10 @@ export function SplitPdfSheet({
 
   const source: SplitSource = sourceChoice ?? (photos.length > 0 ? 'photos' : 'pdf-file');
   const totalPages = source === 'photos' ? photos.length : (pdfInfo?.pageCount ?? 0);
+  const activeFileName =
+    source === 'pdf-file' && pdfInfo
+      ? pdfInfo.fileName
+      : config.metadata.title.trim() || 'Fascicolo Foto';
 
   const baseAutoChapters = useMemo<ChapterSegment[]>(() => {
     if (source === 'photos') {
@@ -110,6 +162,32 @@ export function SplitPdfSheet({
   const manualRangesText =
     manualRangesEdit ??
     (totalPages >= 2 ? `1-${defaultMid}, ${defaultMid + 1}-${totalPages}` : totalPages === 1 ? '1-1' : '');
+
+  const welcomeMessage = useMemo<ChatMessage | null>(() => {
+    if (totalPages === 0) return null;
+    return {
+      id: `welcome-${source}-${activeFileName}-${totalPages}`,
+      role: 'assistant',
+      text: buildBookWelcomeMessage(
+        activeFileName,
+        totalPages,
+        baseAutoChapters,
+        source === 'pdf-file' ? (pdfInfo?.bookAnalysis ?? null) : null,
+      ),
+    };
+  }, [totalPages, source, activeFileName, baseAutoChapters, pdfInfo]);
+
+  const visibleMessages = useMemo<ChatMessage[]>(() => {
+    const base = welcomeMessage ? [welcomeMessage] : [];
+    return [...base, ...chatHistory];
+  }, [welcomeMessage, chatHistory]);
+
+  const quickReplies =
+    customQuickReplies ??
+    buildInitialChatQuickReplies(
+      baseAutoChapters,
+      source === 'pdf-file' ? Boolean(pdfInfo?.bookAnalysis?.hasDigitalText) : false,
+    );
 
   // Deterministic cleanup of generated split ObjectURLs
   const clearResults = () => {
@@ -128,6 +206,8 @@ export function SplitPdfSheet({
     setChapterEdits(null);
     setCutAfterEdits(null);
     setManualRangesEdit(null);
+    setChatHistory([]);
+    setCustomQuickReplies(null);
     clearResults();
   };
 
@@ -137,21 +217,30 @@ export function SplitPdfSheet({
     const file = files?.[0];
     if (!file) return;
     setIsLoadingPdf(true);
+    setLoadProgressMsg('Lettura struttura e testo del libro...');
     clearResults();
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const info = await inspectExistingPdf(bytes, file.name);
+      const info = await inspectExistingPdf(bytes, file.name, (_done, _total, msg) => {
+        setLoadProgressMsg(msg);
+      });
       setPdfBytes(bytes);
       setPdfInfo(info);
       setSourceChoice('pdf-file');
       setChapterEdits(null);
       setCutAfterEdits(null);
       setManualRangesEdit(null);
-      onNotify('success', `PDF caricato: ${info.pageCount} pagine · ${formatBytes(info.sizeBytes)}`);
+      setChatHistory([]);
+      setCustomQuickReplies(null);
+      onNotify(
+        'success',
+        `Analizzato ${info.fileName}: ${info.pageCount} pag. · ${info.suggestedChapters.length} sezioni rilevate`,
+      );
     } catch {
       onNotify('error', 'Impossibile leggere il file PDF selezionato.');
     } finally {
       setIsLoadingPdf(false);
+      setLoadProgressMsg('');
     }
   };
 
@@ -170,23 +259,13 @@ export function SplitPdfSheet({
     setChapterEdits(customChapters.map((ch, i) => (i === idx ? { ...ch, ...patch } : ch)));
   };
 
-  // Compute active target segments for preview & execution
-  const manualRangeCheck =
-    mode === 'manual' && manualSubMode === 'ranges'
-      ? parseManualRanges(manualRangesText, totalPages)
-      : { segments: [] as ChapterSegment[], error: null as string | null };
+  const removeChapterAt = (idx: number) => {
+    setChapterEdits(customChapters.filter((_, i) => i !== idx));
+  };
 
-  const activeSegments: ChapterSegment[] = (() => {
-    if (totalPages <= 0) return [];
-    if (mode === 'auto') return customChapters;
-    if (manualSubMode === 'scissors') return buildRangesFromCutPoints(totalPages, cutAfterPages);
-    if (manualSubMode === 'ranges') return manualRangeCheck.segments;
-    return buildFixedChunkRanges(totalPages, everyN);
-  })();
-
-  const handleExecuteSplit = async () => {
-    if (activeSegments.length === 0) {
-      onNotify('error', manualRangeCheck.error ?? 'Definisci almeno una parte da estrarre.');
+  const executeSplitForSegments = async (targetSegments: readonly ChapterSegment[]) => {
+    if (targetSegments.length === 0) {
+      onNotify('error', 'Definisci almeno un capitolo o intervallo da estrarre.');
       return;
     }
 
@@ -198,7 +277,7 @@ export function SplitPdfSheet({
       let parts: SplitPartOutput[];
 
       if (source === 'photos') {
-        parts = await splitPhotosIntoPdfs(photos, activeSegments, config, {
+        parts = await splitPhotosIntoPdfs(photos, targetSegments, config, {
           onProgress: (p) => setSplitProgressMsg(p.message),
         });
       } else {
@@ -206,7 +285,7 @@ export function SplitPdfSheet({
           throw new Error('Carica prima un file PDF.');
         }
         const baseName = pdfInfo.fileName.replace(/\.pdf$/i, '') || 'PDF_MST';
-        parts = await splitExistingPdfBytes(pdfBytes, activeSegments, baseName, (cur, tot) => {
+        parts = await splitExistingPdfBytes(pdfBytes, targetSegments, baseName, (cur, tot) => {
           setSplitProgressMsg(`Estrazione capitolo ${cur}/${tot}...`);
         });
       }
@@ -235,7 +314,12 @@ export function SplitPdfSheet({
         setZipFileName(archiveName);
       }
 
-      onNotify('success', `Creati ${views.length} file PDF separati pronti al salvataggio.`);
+      onNotify(
+        'success',
+        views.length === 1
+          ? `PDF "${views[0]!.title}" pronto al download.`
+          : `Creati ${views.length} PDF separati pronti al salvataggio.`,
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Errore durante il taglio del PDF.';
       onNotify('error', msg);
@@ -243,6 +327,69 @@ export function SplitPdfSheet({
       setIsSplitting(false);
       setSplitProgressMsg('');
     }
+  };
+
+  const handleSendChat = (overrideText?: string) => {
+    const prompt = (overrideText ?? chatInput).trim();
+    if (!prompt || totalPages === 0) return;
+
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      role: 'user',
+      text: prompt,
+    };
+
+    const response = processSplitChatMessage(prompt, {
+      fileName: activeFileName,
+      totalPages,
+      detectedChapters: baseAutoChapters,
+      currentSelection: customChapters,
+      bookAnalysis: source === 'pdf-file' ? (pdfInfo?.bookAnalysis ?? null) : null,
+    });
+
+    const assistantMsg: ChatMessage = {
+      id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      role: 'assistant',
+      text: response.reply,
+      matchedSegments: response.segments,
+    };
+
+    setChatHistory((prev) => [...prev, userMsg, assistantMsg]);
+    setCustomQuickReplies(response.quickReplies);
+    setChatInput('');
+
+    window.setTimeout(() => {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 40);
+
+    if (response.segments && response.segments.length > 0) {
+      setChapterEdits(response.segments);
+      if (response.autoExecute) {
+        void executeSplitForSegments(response.segments);
+      }
+    }
+  };
+
+  // Compute active target segments for preview & execution
+  const manualRangeCheck =
+    mode === 'manual' && manualSubMode === 'ranges'
+      ? parseManualRanges(manualRangesText, totalPages)
+      : { segments: [] as ChapterSegment[], error: null as string | null };
+
+  const activeSegments: ChapterSegment[] = (() => {
+    if (totalPages <= 0) return [];
+    if (mode === 'chat' || mode === 'auto') return customChapters;
+    if (manualSubMode === 'scissors') return buildRangesFromCutPoints(totalPages, cutAfterPages);
+    if (manualSubMode === 'ranges') return manualRangeCheck.segments;
+    return buildFixedChunkRanges(totalPages, everyN);
+  })();
+
+  const handleExecuteSplit = () => {
+    if (activeSegments.length === 0) {
+      onNotify('error', manualRangeCheck.error ?? 'Definisci almeno una parte da estrarre.');
+      return;
+    }
+    void executeSplitForSegments(activeSegments);
   };
 
   const handleSharePart = (part: SplitPartView) => {
@@ -261,39 +408,39 @@ export function SplitPdfSheet({
       id="split-pdf-sheet-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Taglia PDF per capitoli o manualmente"
+      aria-label="Taglia PDF con chat per capitoli, contesto o intervalli"
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/55"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[90dvh] rounded-t-xl flex flex-col overflow-hidden">
+      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[92dvh] rounded-t-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div
-          className="px-4 pt-2.5 pb-3 border-b"
+          className="px-4 pt-3 pb-3 border-b"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
           <div
-            className="w-10 h-1 mx-auto mb-2.5"
+            className="w-10 h-1 rounded-full mx-auto mb-3"
             style={{ backgroundColor: 'var(--border-strong)' }}
             aria-hidden="true"
           />
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="font-editorial text-[19px] font-bold tracking-tight flex items-center gap-2">
+              <h2 className="font-editorial text-[20px] font-bold tracking-tight flex items-center gap-2 leading-tight">
                 <Scissors className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                Taglia PDF
+                Taglia PDF Intelligente
               </h2>
-              <p className="font-mono-index text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                PER CAPITOLI / CONTESTO OPPURE MANUALE · 100% ON-DEVICE
+              <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                Chiedi in chat quali capitoli o argomenti estrarre, oppure taglia a mano
               </p>
             </div>
             <button
               id="btn-split-close"
               type="button"
               onClick={onClose}
-              className="min-w-[44px] min-h-[44px] rounded-md flex items-center justify-center cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
+              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center cursor-pointer"
+              style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
               aria-label="Chiudi Taglia PDF"
             >
               <X className="w-5 h-5" />
@@ -302,33 +449,35 @@ export function SplitPdfSheet({
 
           {/* Source Switcher: Loaded Photos vs Existing PDF File */}
           <div
-            className="grid grid-cols-2 border rounded-md overflow-hidden mt-3"
-            style={{ borderColor: 'var(--border-strong)' }}
+            className="grid grid-cols-2 gap-1 p-1 rounded-xl border mt-3"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-hairline)',
+            }}
           >
             <button
               id="btn-split-source-photos"
               type="button"
               onClick={() => resetEditsForSource('photos')}
-              className="min-h-[42px] px-2 text-[12px] font-semibold cursor-pointer"
+              className="min-h-[38px] px-2 rounded-lg text-[12px] font-semibold cursor-pointer transition-colors"
               style={{
-                backgroundColor: source === 'photos' ? 'var(--ink-btn)' : 'var(--bg-canvas)',
-                color: source === 'photos' ? 'var(--ink-btn-text)' : 'var(--text-primary)',
+                backgroundColor: source === 'photos' ? 'var(--ink-btn)' : 'transparent',
+                color: source === 'photos' ? 'var(--ink-btn-text)' : 'var(--text-secondary)',
               }}
             >
-              Foto caricate ({photos.length})
+              Foto/File caricati ({photos.length})
             </button>
             <button
               id="btn-split-source-file"
               type="button"
               onClick={() => resetEditsForSource('pdf-file')}
-              className="min-h-[42px] px-2 text-[12px] font-semibold border-l cursor-pointer"
+              className="min-h-[38px] px-2 rounded-lg text-[12px] font-semibold cursor-pointer transition-colors"
               style={{
-                borderColor: 'var(--border-hairline)',
-                backgroundColor: source === 'pdf-file' ? 'var(--ink-btn)' : 'var(--bg-canvas)',
-                color: source === 'pdf-file' ? 'var(--ink-btn-text)' : 'var(--text-primary)',
+                backgroundColor: source === 'pdf-file' ? 'var(--ink-btn)' : 'transparent',
+                color: source === 'pdf-file' ? 'var(--ink-btn-text)' : 'var(--text-secondary)',
               }}
             >
-              File PDF esistente
+              Libro / File PDF
             </button>
           </div>
         </div>
@@ -350,7 +499,7 @@ export function SplitPdfSheet({
           {/* Existing PDF Loader */}
           {source === 'pdf-file' && (
             <div
-              className="p-3.5 rounded-md border space-y-2"
+              className="p-3.5 rounded-xl border space-y-2"
               style={{
                 borderColor: 'var(--border-hairline)',
                 backgroundColor: 'var(--bg-canvas)',
@@ -358,13 +507,15 @@ export function SplitPdfSheet({
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-[13px] font-semibold truncate">
-                    {pdfInfo ? pdfInfo.fileName : 'Seleziona un PDF dal dispositivo'}
+                  <p className="text-[13.5px] font-semibold truncate">
+                    {pdfInfo ? pdfInfo.fileName : 'Carica un libro o documento PDF'}
                   </p>
-                  <p className="font-mono-index text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    {pdfInfo
-                      ? `${pdfInfo.pageCount} PAGINE · ${formatBytes(pdfInfo.sizeBytes)} · ${pdfInfo.detectionSummary}`
-                      : 'Taglio lossless istantaneo tramite pdf-lib (supporta file pesanti)'}
+                  <p className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    {isLoadingPdf
+                      ? loadProgressMsg || 'Analisi testo e capitoli...'
+                      : pdfInfo
+                        ? `${pdfInfo.pageCount} pagine · ${formatBytes(pdfInfo.sizeBytes)} · ${pdfInfo.detectionSummary}`
+                        : 'Legge capitoli, indici e contesto di tutto il libro direttamente sul telefono'}
                   </p>
                 </div>
                 <button
@@ -372,7 +523,7 @@ export function SplitPdfSheet({
                   type="button"
                   disabled={isLoadingPdf}
                   onClick={() => pdfInputRef.current?.click()}
-                  className="min-h-[44px] px-3 rounded-md text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  className="min-h-[42px] px-3.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                   style={{ backgroundColor: 'var(--ink-btn)', color: 'var(--ink-btn-text)' }}
                 >
                   {isLoadingPdf ? (
@@ -387,78 +538,236 @@ export function SplitPdfSheet({
           )}
 
           {totalPages === 0 ? (
-            <p className="text-[13px] py-4 text-center" style={{ color: 'var(--text-muted)' }}>
-              {source === 'photos'
-                ? 'Aggiungi almeno una foto nella schermata principale oppure carica un file PDF esistente qui sopra.'
-                : 'Carica un file .pdf dal pulsante qui sopra per rilevare i capitoli o tagliarlo manualmente.'}
-            </p>
+            <div
+              className="p-6 rounded-2xl border text-center space-y-2"
+              style={{
+                borderColor: 'var(--border-hairline)',
+                backgroundColor: 'var(--bg-canvas)',
+              }}
+            >
+              <BookOpen className="w-7 h-7 mx-auto" style={{ color: 'var(--accent)' }} />
+              <p className="text-[14px] font-semibold">
+                {source === 'photos'
+                  ? 'Nessun foglio caricato nella schermata principale'
+                  : 'Carica un libro o un PDF per iniziare la chat'}
+              </p>
+              <p className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                {source === 'photos'
+                  ? 'Aggiungi delle foto oppure passa a "Libro / File PDF" qui sopra.'
+                  : 'Potrai scrivere es. "dammi solo il Capitolo 1 e 2" oppure cercare un argomento nel testo.'}
+              </p>
+            </div>
           ) : (
             <>
-              {/* Split Mode Switcher: Auto Chapters/Context vs Manual */}
-              <div className="grid grid-cols-2 gap-2">
+              {/* 3-Tab Mode Switcher: Chat vs Chapters vs Manual */}
+              <div
+                className="grid grid-cols-3 gap-1 p-1 rounded-xl border"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
+                <button
+                  id="btn-split-mode-chat"
+                  type="button"
+                  onClick={() => setMode('chat')}
+                  className="min-h-[42px] px-2 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: mode === 'chat' ? 'var(--accent)' : 'transparent',
+                    color: mode === 'chat' ? '#FAF8F4' : 'var(--text-secondary)',
+                  }}
+                >
+                  <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                  Chat Taglia
+                </button>
+
                 <button
                   id="btn-split-mode-auto"
                   type="button"
                   onClick={() => setMode('auto')}
-                  className="min-h-[44px] px-3 rounded-md text-[13px] font-semibold border inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] px-2 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   style={{
-                    backgroundColor: mode === 'auto' ? 'var(--accent)' : 'var(--bg-canvas)',
-                    color: mode === 'auto' ? '#FAF8F4' : 'var(--text-primary)',
-                    borderColor: mode === 'auto' ? 'var(--accent)' : 'var(--border-strong)',
+                    backgroundColor: mode === 'auto' ? 'var(--accent)' : 'transparent',
+                    color: mode === 'auto' ? '#FAF8F4' : 'var(--text-secondary)',
                   }}
                 >
-                  <BookOpen className="w-4 h-4 shrink-0" />
-                  Capitoli / Contesto
+                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                  Capitoli ({customChapters.length})
                 </button>
 
                 <button
                   id="btn-split-mode-manual"
                   type="button"
                   onClick={() => setMode('manual')}
-                  className="min-h-[44px] px-3 rounded-md text-[13px] font-semibold border inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] px-2 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   style={{
-                    backgroundColor: mode === 'manual' ? 'var(--accent)' : 'var(--bg-canvas)',
-                    color: mode === 'manual' ? '#FAF8F4' : 'var(--text-primary)',
-                    borderColor: mode === 'manual' ? 'var(--accent)' : 'var(--border-strong)',
+                    backgroundColor: mode === 'manual' ? 'var(--accent)' : 'transparent',
+                    color: mode === 'manual' ? '#FAF8F4' : 'var(--text-secondary)',
                   }}
                 >
-                  <Scissors className="w-4 h-4 shrink-0" />
-                  Taglio Manuale
+                  <Scissors className="w-3.5 h-3.5 shrink-0" />
+                  Manuale
                 </button>
               </div>
 
-              {/* AUTO CHAPTERS / CONTEXT VIEW */}
+              {/* MODE 1: CONVERSATIONAL BOOK SPLIT CHAT */}
+              {mode === 'chat' && (
+                <div className="space-y-3">
+                  {/* Chat Transcript */}
+                  <div
+                    id="split-chat-messages"
+                    className="rounded-2xl border p-3 space-y-2.5 max-h-[300px] overflow-y-auto overscroll-contain"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-hairline)',
+                    }}
+                  >
+                    {visibleMessages.map((m) => (
+                      <div
+                        key={m.id}
+                        className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      >
+                        <div
+                          className="max-w-[92%] px-3.5 py-2.5 rounded-2xl text-[13px] leading-relaxed space-y-1.5"
+                          style={
+                            m.role === 'user'
+                              ? {
+                                  backgroundColor: 'var(--ink-btn)',
+                                  color: 'var(--ink-btn-text)',
+                                }
+                              : {
+                                  backgroundColor: 'var(--bg-surface)',
+                                  color: 'var(--text-primary)',
+                                  border: '1px solid var(--border-hairline)',
+                                  borderLeft: '3px solid var(--accent)',
+                                }
+                          }
+                        >
+                          <div className="space-y-0.5">
+                            {m.text.split('\n').map((line, i) => renderFormattedChatLine(line, i))}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                    <div ref={chatEndRef} />
+                  </div>
+
+                  {/* Dynamic Tailored Quick-Reply Chips */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {quickReplies.map((chip, idx) => (
+                      <button
+                        key={`qr-${idx}`}
+                        type="button"
+                        onClick={() => handleSendChat(chip)}
+                        className="shrink-0 min-h-[34px] px-3 rounded-full text-[11.5px] font-semibold border cursor-pointer active:translate-y-[1px] transition-transform"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-strong)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Chat Input Form */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleSendChat();
+                    }}
+                    className="flex items-stretch gap-2"
+                  >
+                    <input
+                      id="input-split-chat"
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder='Es. "Dammi solo il Capitolo 1 e Capitolo 2" o un argomento...'
+                      className="flex-1 min-h-[46px] px-3.5 rounded-xl border text-[13.5px]"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    <button
+                      id="btn-send-split-chat"
+                      type="submit"
+                      disabled={!chatInput.trim() || isSplitting}
+                      className="min-w-[48px] min-h-[46px] px-3.5 rounded-xl font-bold text-[13px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 shrink-0"
+                      style={{ backgroundColor: 'var(--accent)', color: '#FAF8F4' }}
+                      aria-label="Invia richiesta di taglio"
+                    >
+                      {isSplitting ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <SendHorizontal className="w-4 h-4" />
+                      )}
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              {/* MODE 2: DETECTED CHAPTERS / CONTEXT EDITABLE LIST */}
               {mode === 'auto' && (
                 <div className="space-y-2.5">
-                  <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                    Capitoli/sezioni rilevati automaticamente (puoi modificare i titoli e gli
-                    intervalli pagina prima di tagliare):
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                      Sezioni selezionate per l&apos;estrazione (puoi rimuovere quelle che non ti servono o modificare i limiti):
+                    </p>
+                    {chapterEdits !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setChapterEdits(null)}
+                        className="shrink-0 min-h-[30px] px-2.5 rounded-full text-[11px] font-semibold border cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: 'var(--border-strong)',
+                        }}
+                      >
+                        Ripristina tutti
+                      </button>
+                    )}
+                  </div>
                   <div className="space-y-2">
                     {customChapters.map((ch, idx) => (
                       <div
                         key={ch.id}
-                        className="p-2.5 rounded-md border space-y-2"
+                        className="p-3 rounded-xl border space-y-2"
                         style={{
                           borderColor: 'var(--border-hairline)',
                           backgroundColor: 'var(--bg-canvas)',
                         }}
                       >
                         <div className="flex items-center gap-2">
-                          <span className="font-mono-index text-[11px] font-bold px-1.5 py-0.5 rounded-sm surface-subtle">
+                          <span className="font-mono-index text-[11px] font-bold px-2 py-1 rounded-lg surface-subtle">
                             {String(idx + 1).padStart(2, '0')}
                           </span>
                           <input
                             type="text"
                             value={ch.title}
                             onChange={(e) => updateChapterField(idx, { title: e.target.value })}
-                            className="flex-1 min-h-[38px] px-2.5 rounded-sm text-[13px] font-medium border"
+                            className="flex-1 min-h-[38px] px-2.5 rounded-lg text-[13px] font-medium border"
                             style={{
                               backgroundColor: 'var(--bg-surface)',
                               borderColor: 'var(--border-hairline)',
                             }}
                             aria-label={`Titolo capitolo ${idx + 1}`}
                           />
+                          {customChapters.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeChapterAt(idx)}
+                              className="min-w-[38px] min-h-[38px] rounded-lg flex items-center justify-center cursor-pointer"
+                              style={{ color: 'var(--danger)' }}
+                              aria-label={`Rimuovi ${ch.title}`}
+                              title="Escludi questa sezione"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                         <div className="flex items-center justify-between gap-2 text-[12px] flex-wrap">
                           <span style={{ color: 'var(--text-muted)' }}>{ch.reason}</span>
@@ -474,7 +783,7 @@ export function SplitPdfSheet({
                                   startPage: Math.max(1, Math.min(totalPages, Number(e.target.value) || 1)),
                                 })
                               }
-                              className="w-14 min-h-[36px] px-1.5 rounded-sm text-center border"
+                              className="w-16 min-h-[36px] px-1.5 rounded-lg text-center border"
                               style={{
                                 backgroundColor: 'var(--bg-surface)',
                                 borderColor: 'var(--border-hairline)',
@@ -494,7 +803,7 @@ export function SplitPdfSheet({
                                   ),
                                 })
                               }
-                              className="w-14 min-h-[36px] px-1.5 rounded-sm text-center border"
+                              className="w-16 min-h-[36px] px-1.5 rounded-lg text-center border"
                               style={{
                                 backgroundColor: 'var(--bg-surface)',
                                 borderColor: 'var(--border-hairline)',
@@ -508,13 +817,13 @@ export function SplitPdfSheet({
                 </div>
               )}
 
-              {/* MANUAL MODE VIEW */}
+              {/* MODE 3: MANUAL MODE VIEW */}
               {mode === 'manual' && (
                 <div className="space-y-3">
                   <div className="grid grid-cols-3 gap-1.5">
                     {(
                       [
-                        { id: 'scissors', label: 'Forbici ✂️' },
+                        { id: 'scissors', label: 'Forbici' },
                         { id: 'ranges', label: 'Intervalli' },
                         { id: 'every-n', label: 'Ogni N pag.' },
                       ] as const
@@ -524,13 +833,14 @@ export function SplitPdfSheet({
                         id={`btn-manual-sub-${sub.id}`}
                         type="button"
                         onClick={() => setManualSubMode(sub.id)}
-                        className="min-h-[40px] px-2 rounded-sm text-[12px] font-semibold border cursor-pointer"
+                        className="min-h-[40px] px-2 rounded-xl text-[12px] font-semibold border cursor-pointer"
                         style={{
                           backgroundColor:
                             manualSubMode === sub.id ? 'var(--ink-btn)' : 'var(--bg-canvas)',
                           color:
                             manualSubMode === sub.id ? 'var(--ink-btn-text)' : 'var(--text-primary)',
-                          borderColor: 'var(--border-strong)',
+                          borderColor:
+                            manualSubMode === sub.id ? 'var(--ink-btn)' : 'var(--border-hairline)',
                         }}
                       >
                         {sub.label}
@@ -544,13 +854,16 @@ export function SplitPdfSheet({
                         Tocca le forbici tra una pagina e la successiva per inserire un punto di
                         taglio:
                       </p>
-                      <div className="flex items-center gap-1.5 flex-wrap max-h-[200px] overflow-y-auto p-2 rounded-md border" style={{ borderColor: 'var(--border-hairline)' }}>
+                      <div
+                        className="flex items-center gap-1.5 flex-wrap max-h-[200px] overflow-y-auto p-2.5 rounded-xl border"
+                        style={{ borderColor: 'var(--border-hairline)' }}
+                      >
                         {Array.from({ length: Math.min(totalPages, 120) }, (_, i) => {
                           const pageNum = i + 1;
                           const isCut = cutAfterPages.includes(pageNum);
                           return (
                             <div key={pageNum} className="inline-flex items-center gap-1">
-                              <span className="font-mono-index text-[12px] font-semibold px-2 py-1.5 rounded-sm surface-subtle">
+                              <span className="font-mono-index text-[12px] font-semibold px-2 py-1.5 rounded-lg surface-subtle">
                                 {String(pageNum).padStart(2, '0')}
                               </span>
                               {pageNum < totalPages && (
@@ -559,7 +872,7 @@ export function SplitPdfSheet({
                                   onClick={() => toggleCutAfter(pageNum)}
                                   aria-pressed={isCut}
                                   aria-label={`Taglia dopo pagina ${pageNum}`}
-                                  className="min-w-[34px] min-h-[34px] rounded-sm flex items-center justify-center border cursor-pointer"
+                                  className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center border cursor-pointer"
                                   style={{
                                     backgroundColor: isCut ? 'var(--accent)' : 'transparent',
                                     color: isCut ? '#FAF8F4' : 'var(--text-muted)',
@@ -574,8 +887,8 @@ export function SplitPdfSheet({
                         })}
                         {totalPages > 120 && (
                           <p className="text-[11px] w-full mt-1" style={{ color: 'var(--text-muted)' }}>
-                            Documento esteso ({totalPages} pag.): per tagli oltre pagina 120 usa
-                            &quot;Intervalli&quot; o &quot;Ogni N pag.&quot;.
+                            Documento esteso ({totalPages} pag.): per tagli oltre pagina 120 usa la
+                            Chat o &quot;Intervalli&quot;.
                           </p>
                         )}
                       </div>
@@ -593,7 +906,7 @@ export function SplitPdfSheet({
                         value={manualRangesText}
                         onChange={(e) => setManualRangesEdit(e.target.value)}
                         placeholder="Es. Copertina: 1, Cap1: 2-5, Cap2: 6-10"
-                        className="w-full min-h-[44px] px-3 rounded-md font-mono-index text-[13px] border"
+                        className="w-full min-h-[44px] px-3 rounded-xl font-mono-index text-[13px] border"
                         style={{
                           backgroundColor: 'var(--bg-canvas)',
                           borderColor: 'var(--border-strong)',
@@ -629,18 +942,18 @@ export function SplitPdfSheet({
 
               {/* Split Summary + Execute Button */}
               <div
-                className="p-3 rounded-md border flex items-center justify-between gap-3 flex-wrap"
+                className="p-3.5 rounded-xl border flex items-center justify-between gap-3 flex-wrap"
                 style={{
                   borderColor: 'var(--border-hairline)',
                   backgroundColor: 'var(--bg-canvas)',
                 }}
               >
-                <div className="text-[12px]">
+                <div className="text-[12.5px] min-w-0">
                   <span className="font-semibold">
-                    Risultato: {activeSegments.length}{' '}
-                    {activeSegments.length === 1 ? 'file PDF' : 'file PDF separati'}
+                    Pronti da estrarre: {activeSegments.length}{' '}
+                    {activeSegments.length === 1 ? 'PDF' : 'PDF separati'}
                   </span>
-                  <p className="font-mono-index text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  <p className="font-mono-index text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                     {activeSegments
                       .slice(0, 4)
                       .map((s) => `${s.startPage}-${s.endPage}`)
@@ -654,7 +967,7 @@ export function SplitPdfSheet({
                   type="button"
                   disabled={isSplitting || activeSegments.length === 0}
                   onClick={handleExecuteSplit}
-                  className="min-h-[46px] px-4 rounded-md font-bold text-[13px] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  className="min-h-[46px] px-4 rounded-xl font-bold text-[13px] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 shrink-0"
                   style={{ backgroundColor: 'var(--accent)', color: '#FAF8F4' }}
                 >
                   {isSplitting ? (
@@ -675,14 +988,14 @@ export function SplitPdfSheet({
 
           {/* Split Output Results */}
           {results.length > 0 && (
-            <div className="space-y-2.5 pt-2 border-t" style={{ borderColor: 'var(--border-strong)' }}>
+            <div className="space-y-2.5 pt-3 border-t" style={{ borderColor: 'var(--border-strong)' }}>
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span
-                  className="text-[13px] font-bold inline-flex items-center gap-1.5"
+                  className="text-[13.5px] font-bold inline-flex items-center gap-1.5"
                   style={{ color: 'var(--success)' }}
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  {results.length} PDF pronti
+                  {results.length} {results.length === 1 ? 'PDF pronto' : 'PDF pronti'}
                 </span>
 
                 {zipUrl && (
@@ -690,7 +1003,7 @@ export function SplitPdfSheet({
                     id="btn-download-split-zip"
                     href={zipUrl}
                     download={zipFileName}
-                    className="min-h-[44px] px-3.5 rounded-md font-bold text-[13px] inline-flex items-center gap-1.5 no-underline"
+                    className="min-h-[42px] px-3.5 rounded-xl font-bold text-[13px] inline-flex items-center gap-1.5 no-underline"
                     style={{ backgroundColor: 'var(--ink-btn)', color: 'var(--ink-btn-text)' }}
                   >
                     <Archive className="w-4 h-4" />
@@ -704,16 +1017,16 @@ export function SplitPdfSheet({
                   <div
                     key={part.id}
                     data-testid={`split-result-${idx}`}
-                    className="p-2.5 rounded-md border flex items-center justify-between gap-2"
+                    className="p-3 rounded-xl border flex items-center justify-between gap-2"
                     style={{
                       borderColor: 'var(--border-hairline)',
                       backgroundColor: 'var(--bg-canvas)',
                     }}
                   >
                     <div className="min-w-0">
-                      <p className="text-[13px] font-semibold truncate">{part.title}</p>
+                      <p className="text-[13.5px] font-semibold truncate">{part.title}</p>
                       <p className="font-mono-index text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        PAG. {part.startPage}–{part.endPage} ({part.pageCount}) ·{' '}
+                        PAG. {part.startPage}–{part.endPage} ({part.pageCount} pag.) ·{' '}
                         {formatBytes(part.sizeBytes)}
                       </p>
                     </div>
@@ -722,7 +1035,7 @@ export function SplitPdfSheet({
                         id={`btn-download-split-part-${idx}`}
                         href={part.blobUrl}
                         download={part.fileName}
-                        className="min-h-[42px] px-3 rounded-sm text-[12px] font-semibold inline-flex items-center gap-1 no-underline"
+                        className="min-h-[42px] px-3.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 no-underline"
                         style={{ backgroundColor: 'var(--accent)', color: '#FAF8F4' }}
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -732,7 +1045,7 @@ export function SplitPdfSheet({
                         <button
                           type="button"
                           onClick={() => handleSharePart(part)}
-                          className="min-w-[42px] min-h-[42px] rounded-sm flex items-center justify-center border cursor-pointer"
+                          className="min-w-[42px] min-h-[42px] rounded-xl flex items-center justify-center border cursor-pointer"
                           style={{ borderColor: 'var(--border-strong)' }}
                           aria-label={`Condividi ${part.title}`}
                         >

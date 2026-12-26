@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
-import { PDFDocument } from 'pdf-lib';
+import { strToU8, zipSync } from 'fflate';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { PAGE_SIZES_PT } from '../../src/lib/pdfEngine';
 import {
   createHighResNoisyJpeg,
@@ -365,6 +366,95 @@ test.describe('PDF MST Mobile PWA End-to-End', () => {
 
     await expect(page.locator('#btn-quick-compressor')).toContainText('Limite: 3.5 MB');
     await expect(page.locator('#btn-quick-compressor')).toContainText('Grigi');
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('converts a PowerPoint .pptx deck and uses Split PDF Chat to extract ONLY Capitolo 1 and Capitolo 2 from a book PDF', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // 1) Synthesize a 2-slide .pptx presentation
+    const pptxPath = path.join(fixtures.dir, 'lezione.pptx');
+    const pptxBytes = zipSync({
+      'ppt/presentation.xml': strToU8(
+        `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
+      ),
+      'ppt/_rels/presentation.xml.rels': strToU8(
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/></Relationships>`,
+      ),
+      'ppt/slides/slide1.xml': strToU8(
+        `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="ctrTitle"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Presentazione MST</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+      ),
+      'ppt/slides/slide2.xml': strToU8(
+        `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Architettura Offline</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>100% client-side su smartphone</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+      ),
+    });
+    fs.writeFileSync(pptxPath, Buffer.from(pptxBytes));
+
+    // 2) Synthesize a 12-page multi-chapter book PDF (Intro 1-2, Cap 1: 3-5, Cap 2: 6-9, Cap 3: 10-12)
+    const bookPath = path.join(fixtures.dir, 'libro_informatica.pdf');
+    const bookDoc = await PDFDocument.create();
+    const fBold = await bookDoc.embedFont(StandardFonts.HelveticaBold);
+    const fReg = await bookDoc.embedFont(StandardFonts.Helvetica);
+    const bookPages = [
+      { h: 'Introduzione', b: 'Prefazione al libro di informatica.' },
+      { b: 'Note metodologiche introduttive.' },
+      { h: 'Capitolo 1: Fondamenti', b: 'Bit, byte, logica booleana e architettura dei calcolatori.' },
+      { b: 'CPU, registri e gerarchia di memoria.' },
+      { b: 'Sistemi operativi e gestione dei processi.' },
+      { h: 'Capitolo 2: Algoritmi', b: 'Complessita computazionale, notazione asintotica e ricorsione.' },
+      { b: 'Algoritmi di ordinamento mergesort e quicksort.' },
+      { b: 'Strutture dati: alberi binari, heap e tabelle hash.' },
+      { b: 'Programmazione dinamica e grafi.' },
+      { h: 'Capitolo 3: Reti', b: 'Modello ISO/OSI, TCP/IP e instradamento pacchetti.' },
+      { b: 'Protocolli HTTP, TLS e DNS.' },
+      { b: 'Sicurezza informatica e crittografia.' },
+    ];
+    for (const bp of bookPages) {
+      const pg = bookDoc.addPage([595.28, 841.89]);
+      if (bp.h) pg.drawText(bp.h, { x: 50, y: 780, size: 22, font: fBold });
+      pg.drawText(bp.b, { x: 50, y: 730, size: 11, font: fReg });
+    }
+    fs.writeFileSync(bookPath, Buffer.from(await bookDoc.save()));
+
+    await page.goto('/');
+
+    // Upload .pptx -> converts cleanly into 2 landscape slide cards with PPTX badge
+    await page.locator('#input-gallery').setInputFiles([pptxPath]);
+    await expect(page.getByTestId('photo-card-0')).toBeVisible();
+    await expect(page.getByTestId('photo-card-1')).toBeVisible();
+    await expect(page.getByTestId('photo-card-0')).toContainText(/pptx/i);
+
+    // Open Taglia PDF -> upload 12-page book -> ask Chat for ONLY Capitolo 1 and Capitolo 2
+    await page.locator('#btn-dock-split').click();
+    await expect(page.locator('#split-pdf-sheet-backdrop')).toBeVisible();
+    await page.locator('#btn-split-source-file').click();
+    await page.locator('#input-split-existing-pdf').setInputFiles(bookPath);
+
+    await expect(page.locator('#split-chat-messages')).toContainText('Capitolo 1');
+    await expect(page.locator('#split-chat-messages')).toContainText('Capitolo 2');
+    await expect(page.locator('#split-chat-messages')).toContainText('Capitolo 3');
+
+    await page.locator('#input-split-chat').fill('Dammi il pdf di solo il Capitolo 1 e Capitolo 2');
+    await page.locator('#btn-send-split-chat').click();
+
+    // Only 2 PDFs generated (Cap 1: 3 pages, Cap 2: 4 pages) — NOT 3 chapters and NOT 10-page chunks!
+    await expect(page.getByTestId('split-result-0')).toBeVisible();
+    await expect(page.getByTestId('split-result-1')).toBeVisible();
+    await expect(page.getByTestId('split-result-2')).toHaveCount(0);
+    await expect(page.getByTestId('split-result-0')).toContainText('Capitolo 1');
+    await expect(page.getByTestId('split-result-1')).toContainText('Capitolo 2');
+
+    // Download Chapter 1 PDF and verify exact page count = 3
+    const dlPromise = page.waitForEvent('download');
+    await page.locator('#btn-download-split-part-0').click();
+    const dl = await dlPromise;
+    const cap1Bytes = fs.readFileSync((await dl.path())!);
+    const cap1Pdf = await PDFDocument.load(cap1Bytes);
+    expect(cap1Pdf.getPageCount()).toBe(3);
 
     expect(pageErrors).toEqual([]);
   });

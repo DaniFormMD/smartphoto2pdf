@@ -32,6 +32,8 @@ export type SourceFileKind =
   | 'photo'
   | 'docx'
   | 'xlsx'
+  | 'pptx'
+  | 'ppt'
   | 'csv'
   | 'markdown'
   | 'text'
@@ -77,7 +79,7 @@ export interface PhotoVisualProfile {
 export interface PhotoItem {
   id: string;
   name: string;
-  /** Normalized image blob (HEIC/DOCX/XLSX/MD/CSV/TXT/SVG rendered into image Blob) */
+  /** Normalized image blob (HEIC/DOCX/XLSX/PPTX/PPT/MD/CSV/TXT/SVG rendered into image Blob) */
   blob: Blob;
   mimeType: string;
   sourceKind?: SourceFileKind;
@@ -117,6 +119,12 @@ export interface ChapterSegment {
   /** 1-based inclusive end page/item index */
   endPage: number;
   reason: string;
+  /** Explicit 1-based page list when combining non-contiguous chapters into 1 single PDF */
+  pageNumbers?: number[];
+  /** Extracted chapter number (e.g. 1, 2, 3) when chapter numbering was recognized */
+  chapterNumber?: number | null;
+  /** Top keywords / topics characterizing this chapter or context block */
+  keywords?: string[];
 }
 
 export interface SmartOrderResult {
