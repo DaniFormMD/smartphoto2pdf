@@ -591,6 +591,10 @@ async function appendPageGroupToPdf(
         ? await pdfDoc.embedPng(item.bytes)
         : await pdfDoc.embedJpg(item.bytes);
 
+    const isDocumentPage = Boolean(item.sourceKind && item.sourceKind !== 'photo');
+    const effectiveFitMode: ImageFitMode =
+      fitMode === 'smart' && isDocumentPage ? 'contain' : fitMode;
+
     const rect = computeImageDrawRect(
       embedded.width,
       embedded.height,
@@ -598,7 +602,7 @@ async function appendPageGroupToPdf(
       availBottom,
       availW,
       availH,
-      fitMode,
+      effectiveFitMode,
     );
 
     if (rect.clipped) {
@@ -915,6 +919,7 @@ export async function generateSmartPdf(
             height: rendered.height,
             exifDate: photo.exifDate,
             ocrResult: ocrRes,
+            sourceKind: photo.sourceKind,
           });
         }
 

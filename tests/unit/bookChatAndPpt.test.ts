@@ -8,6 +8,8 @@ import {
   extractLegacyPptSlides,
   extractPptxSlides,
 } from '../../src/lib/universalConverter';
+import { parseEmfHeader } from '../../src/lib/emfRenderer';
+import { normalizeOfficeGlyphs } from '../../src/lib/pptxEngine';
 import { createTransparentPng } from '../helpers/syntheticImages';
 
 async function buildSyntheticBookPdf(
@@ -403,5 +405,262 @@ describe('PowerPoint Converters (.pptx & legacy .ppt)', () => {
       'Architettura e arte',
     ]);
     expect(slides[1]!.title).toBe('Lezione 2: Conclusione');
+  });
+
+  it('preserves full ctrTitle body with <a:br><a:rPr/></a:br>, Wingdings arrows, master backgrounds, and EMF graphics', async () => {
+    const { zipSync, strToU8 } = await import('fflate');
+    const bgImg = createTransparentPng(120, 90);
+
+    // Build a minimal valid 108-byte EMF header (bounds 0,0,754,350)
+    const emf = new Uint8Array(108);
+    const dv = new DataView(emf.buffer);
+    dv.setUint32(0, 1, true); // EMR_HEADER
+    dv.setUint32(4, 108, true); // recSize
+    dv.setInt32(8, 0, true); // bounds left
+    dv.setInt32(12, 0, true); // bounds top
+    dv.setInt32(16, 754, true); // bounds right
+    dv.setInt32(20, 350, true); // bounds bottom
+    dv.setUint32(40, 0x464d4520, true); // " EMF"
+    dv.setUint32(52, 12, true); // recordCount
+
+    const parsedEmf = parseEmfHeader(emf);
+    expect(parsedEmf).not.toBeNull();
+    expect(parsedEmf!.width).toBe(755);
+    expect(parsedEmf!.height).toBe(351);
+
+    const presXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <p:sldIdLst>
+          <p:sldId id="256" r:id="rId1"/>
+          <p:sldId id="257" r:id="rId2"/>
+        </p:sldIdLst>
+        <p:sldSz cx="9144000" cy="6858000" type="screen4x3"/>
+      </p:presentation>`;
+    const presRels = `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Target="slides/slide1.xml"/>
+        <Relationship Id="rId2" Target="slides/slide2.xml"/>
+      </Relationships>`;
+
+    const masterXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <p:cSld>
+          <p:bg><p:bgPr><a:blipFill><a:blip r:embed="rIdBg"/></a:blipFill></p:bgPr></p:bg>
+          <p:spTree/>
+        </p:cSld>
+      </p:sldMaster>`;
+    const masterRels = `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rIdBg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/bg.png"/>
+      </Relationships>`;
+
+    const layoutXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree/></p:cSld></p:sldLayout>`;
+    const layoutRels = `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rIdM" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+      </Relationships>`;
+
+    // Slide 1: mirrors real university slide with entire body + <a:br><a:rPr/></a:br> + red italic + Wingdings \uf0e0 inside ctrTitle
+    const slide1Xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <p:cSld><p:spTree>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="5" name="Titolo 23"/><p:nvPr><p:ph type="ctrTitle"/></p:nvPr></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="103460" y="548680"/><a:ext cx="9040540" cy="5544616"/></a:xfrm></p:spPr>
+            <p:txBody>
+              <a:p><a:pPr algn="l"/>
+                <a:r><a:rPr sz="2800"/><a:t>\t\tLa prima traiettoria</a:t></a:r>
+                <a:br><a:rPr sz="2800"/></a:br>
+                <a:br><a:rPr sz="2200"/></a:br>
+                <a:r><a:rPr sz="2200"><a:sym typeface="Wingdings"/></a:rPr><a:t>• L’Inghilterra &#xF0E0; Interventi per fragilità, società e </a:t></a:r>
+                <a:r><a:rPr sz="2200" i="1"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:rPr><a:t>lana</a:t></a:r>
+                <a:br><a:rPr sz="2200"/></a:br>
+                <a:r><a:rPr sz="2200"/><a:t>• La Francia &#xF0E0; J.B. Colbert e le Manifatture Reali</a:t></a:r>
+                <a:br><a:rPr sz="2200"/></a:br>
+                <a:r><a:rPr sz="2200"/><a:t>• Gli Stati Uniti &#xF0E0; Report on Manufacturing (1791)</a:t></a:r>
+              </a:p>
+            </p:txBody>
+          </p:sp>
+        </p:spTree></p:cSld>
+      </p:sld>`;
+    const slide1Rels = `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+      </Relationships>`;
+
+    // Slide 2: out-of-order XML boxes (footer box first, title box second) + embedded EMF chart!
+    const slide2Xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <p:cSld><p:spTree>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="6" name="Footer"/><p:nvPr/></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="1000000" y="5400000"/><a:ext cx="3000000" cy="400000"/></a:xfrm></p:spPr>
+            <p:txBody><a:p><a:r><a:rPr sz="1800"/><a:t>Source: OECD, 2008</a:t></a:r></a:p></p:txBody>
+          </p:sp>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="7" name="TopTitle"/><p:nvPr/></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="2600000" y="580000"/><a:ext cx="4200000" cy="520000"/></a:xfrm></p:spPr>
+            <p:txBody><a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="2800"/><a:t>Patterns of liberalisation</a:t></a:r></a:p></p:txBody>
+          </p:sp>
+          <p:pic>
+            <p:blipFill><a:blip r:embed="rIdEmf"/></p:blipFill>
+            <p:spPr><a:xfrm><a:off x="220000" y="1260000"/><a:ext cx="8700000" cy="4030000"/></a:xfrm></p:spPr>
+          </p:pic>
+        </p:spTree></p:cSld>
+      </p:sld>`;
+    const slide2Rels = `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+        <Relationship Id="rIdEmf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/chart.emf"/>
+      </Relationships>`;
+
+    const pptxBytes = zipSync({
+      'ppt/presentation.xml': strToU8(presXml),
+      'ppt/_rels/presentation.xml.rels': strToU8(presRels),
+      'ppt/slideMasters/slideMaster1.xml': strToU8(masterXml),
+      'ppt/slideMasters/_rels/slideMaster1.xml.rels': strToU8(masterRels),
+      'ppt/slideLayouts/slideLayout1.xml': strToU8(layoutXml),
+      'ppt/slideLayouts/_rels/slideLayout1.xml.rels': strToU8(layoutRels),
+      'ppt/slides/slide1.xml': strToU8(slide1Xml),
+      'ppt/slides/_rels/slide1.xml.rels': strToU8(slide1Rels),
+      'ppt/slides/slide2.xml': strToU8(slide2Xml),
+      'ppt/slides/_rels/slide2.xml.rels': strToU8(slide2Rels),
+      'ppt/media/bg.png': bgImg.bytes,
+      'ppt/media/chart.emf': emf,
+    });
+
+    const slides = await extractPptxSlides(pptxBytes);
+    expect(slides.length).toBe(2);
+    expect(slides[0]!.isWidescreen).toBe(false);
+
+    // Slide 1: ctrTitle properly separated into title + ALL 3 bullets with normalized arrows!
+    expect(slides[0]!.title).toBe('La prima traiettoria');
+    expect(slides[0]!.bullets.length).toBe(3);
+    expect(slides[0]!.bullets[0]!.text).toContain('L’Inghilterra → Interventi per fragilità, società e lana');
+    expect(slides[0]!.bullets[2]!.text).toContain('Report on Manufacturing (1791)');
+
+    // Master background image inherited onto visualSlide
+    expect(slides[0]!.visualSlide?.background.kind).toBe('image');
+    // Rich red italic run preserved in visual model
+    const s1Shape = slides[0]!.visualSlide?.elements.find((e) => e.kind === 'shape');
+    expect(s1Shape?.kind).toBe('shape');
+    if (s1Shape?.kind === 'shape') {
+      const redRun = s1Shape.textBody?.paragraphs[0]?.runs.find((r) => r.text === 'lana');
+      expect(redRun?.italic).toBe(true);
+      expect(redRun?.color.toLowerCase()).toBe('#ff0000');
+    }
+
+    // Slide 2: visual top-to-bottom sorting detects top box as title AND preserves EMF image!
+    expect(slides[1]!.title).toBe('Patterns of liberalisation');
+    expect(slides[1]!.bullets[0]?.text).toBe('Source: OECD, 2008');
+    expect(slides[1]!.images.length).toBe(1);
+    expect(slides[1]!.images[0]!.mimeType).toBe('image/x-emf');
+    expect(normalizeOfficeGlyphs('A \uf0e0 B \uf0fc')).toBe('A → B ✓');
+  });
+
+  it('parses grouped shapes (<p:grpSp>), charts (<c:chart>), SmartArt, and math equations without duplication', async () => {
+    const { zipSync, strToU8 } = await import('fflate');
+
+    const presXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+        <p:sldSz cx="12192000" cy="6858000"/>
+      </p:presentation>`;
+    const presRels = `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Target="slides/slide1.xml"/>
+      </Relationships>`;
+
+    const slide1Xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+             xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+             xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"
+             xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
+             xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+             xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+        <p:cSld><p:spTree>
+          <p:grpSp>
+            <p:grpSpPr><a:xfrm><a:off x="500000" y="400000"/><a:ext cx="6000000" cy="2000000"/><a:chOff x="0" y="0"/><a:chExt cx="6000000" cy="2000000"/></a:xfrm></p:grpSpPr>
+            <p:sp>
+              <p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="5000000" cy="900000"/></a:xfrm></p:spPr>
+              <p:txBody><a:p>
+                <a:r><a:t>Formula: </a:t></a:r>
+                <mc:AlternateContent>
+                  <mc:Choice><a14:m><m:oMath><m:f><m:num><m:t>E</m:t></m:num><m:den><m:t>c</m:t></m:den></m:f></m:oMath></a14:m></mc:Choice>
+                  <mc:Fallback><a:r><a:t>FALLBACK</a:t></a:r></mc:Fallback>
+                </mc:AlternateContent>
+              </a:p></p:txBody>
+            </p:sp>
+          </p:grpSp>
+          <p:graphicFrame>
+            <p:xfrm><a:off x="500000" y="2600000"/><a:ext cx="5000000" cy="3000000"/></p:xfrm>
+            <a:graphic><a:graphicData><c:chart r:id="rIdChart"/></a:graphicData></a:graphic>
+          </p:graphicFrame>
+          <p:graphicFrame>
+            <p:xfrm><a:off x="6000000" y="2600000"/><a:ext cx="5000000" cy="3000000"/></p:xfrm>
+            <a:graphic><a:graphicData><dgm:relIds r:dm="rIdDgm"/></a:graphicData></a:graphic>
+          </p:graphicFrame>
+        </p:spTree></p:cSld>
+      </p:sld>`;
+    const slide1Rels = `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rIdChart" Target="../charts/chart1.xml"/>
+        <Relationship Id="rIdDgm" Target="../diagrams/data1.xml"/>
+      </Relationships>`;
+    const chart1Xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <c:chart>
+          <c:title><c:tx><c:rich><a:p><a:r><a:t>Crescita PIL</a:t></a:r></a:p></c:rich></c:tx></c:title>
+          <c:plotArea>
+            <c:barChart><c:barDir val="col"/>
+              <c:ser>
+                <c:tx><c:v>Italia</c:v></c:tx>
+                <c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>2024</c:v></c:pt><c:pt idx="1"><c:v>2025</c:v></c:pt></c:strCache></c:strRef></c:cat>
+                <c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>1.2</c:v></c:pt><c:pt idx="1"><c:v>1.8</c:v></c:pt></c:numCache></c:numRef></c:val>
+              </c:ser>
+            </c:barChart>
+          </c:plotArea>
+        </c:chart>
+      </c:chartSpace>`;
+    const dgmData1Xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <dgm:ptLst>
+          <dgm:pt modelId="1" type="node"><dgm:t><a:p><a:r><a:t>Fase Analisi</a:t></a:r></a:p></dgm:t></dgm:pt>
+          <dgm:pt modelId="2" type="node"><dgm:t><a:p><a:r><a:t>Fase Sviluppo</a:t></a:r></a:p></dgm:t></dgm:pt>
+        </dgm:ptLst>
+      </dgm:dataModel>`;
+
+    const pptxBytes = zipSync({
+      'ppt/presentation.xml': strToU8(presXml),
+      'ppt/_rels/presentation.xml.rels': strToU8(presRels),
+      'ppt/slides/slide1.xml': strToU8(slide1Xml),
+      'ppt/slides/_rels/slide1.xml.rels': strToU8(slide1Rels),
+      'ppt/charts/chart1.xml': strToU8(chart1Xml),
+      'ppt/diagrams/data1.xml': strToU8(dgmData1Xml),
+    });
+
+    const slides = await extractPptxSlides(pptxBytes);
+    expect(slides.length).toBe(1);
+    const vis = slides[0]!.visualSlide!;
+    // Group child offset mapped accurately: 500000 + 100000 = 600000
+    const grpShape = vis.elements.find((e) => e.kind === 'shape' && e.box.x === 600000);
+    expect(grpShape).toBeDefined();
+    // Math extracted cleanly without Fallback duplication
+    expect(slides[0]!.title).toContain('Formula: (E)/(c)');
+    expect(slides[0]!.title).not.toContain('FALLBACK');
+    // Chart parsed
+    const chart = vis.elements.find((e) => e.kind === 'chart');
+    expect(chart?.kind).toBe('chart');
+    if (chart?.kind === 'chart') {
+      expect(chart.title).toBe('Crescita PIL');
+      expect(chart.series[0]?.values).toEqual([1.2, 1.8]);
+    }
+    // SmartArt cards generated
+    const smartTexts = slides[0]!.bullets.map((b) => b.text);
+    expect(smartTexts).toContain('Fase Analisi');
+    expect(smartTexts).toContain('Fase Sviluppo');
   });
 });

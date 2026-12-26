@@ -266,6 +266,7 @@ export interface ProcessedImagePayload {
   height: number;
   exifDate: string | null;
   ocrResult: OcrPageResult | null;
+  sourceKind?: SourceFileKind;
 }
 
 export interface PdfGenerationResult {

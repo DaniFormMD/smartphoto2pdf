@@ -1,5 +1,11 @@
 import type { SourceFileKind } from '../types';
 import { releaseCanvas, releaseImageBitmap } from './memoryGuard';
+import {
+  normalizeOfficeGlyphs,
+  parsePptxPresentation,
+  renderPptxVisualSlideToCanvas,
+  type ParsedPresentationSlide,
+} from './pptxEngine';
 
 export interface ConvertedPageFile {
   file: File;
@@ -741,223 +747,15 @@ async function convertSvgToPngFile(svgFile: File): Promise<ConvertedPageFile> {
   }
 }
 
-export interface PresentationSlide {
-  slideNumber: number;
-  title: string;
-  subtitle: string;
-  bullets: Array<{ text: string; level: number }>;
-  tables: string[][][];
-  images: Array<{ bytes: Uint8Array; mimeType: string }>;
-  isWidescreen: boolean;
-}
-
-function guessImageMime(path: string): string {
-  const ext = getFileExtension(path);
-  if (ext === 'png') return 'image/png';
-  if (ext === 'webp') return 'image/webp';
-  if (ext === 'gif') return 'image/gif';
-  return 'image/jpeg';
-}
-
-function normalizeZipPath(baseDir: string, target: string): string {
-  const raw = target.startsWith('/') ? target.slice(1) : `${baseDir}${target}`;
-  const parts = raw.split('/');
-  const out: string[] = [];
-  for (const p of parts) {
-    if (!p || p === '.') continue;
-    if (p === '..') out.pop();
-    else out.push(p);
-  }
-  return out.join('/');
-}
+export type PresentationSlide = ParsedPresentationSlide;
 
 /**
- * Extract ordered slides (titles, subtitles, multi-level bullets, tables, and embedded images)
- * from a `.pptx` / `.ppsx` / `.potx` PowerPoint file 100% on-device using lazy-loaded fflate.
+ * Extract ordered slides (full visual layout, master/layout backgrounds, styled rich text,
+ * tables, charts, SmartArt, and PNG/JPEG/SVG/EMF/WMF media) from `.pptx` / `.ppsx` / `.potx`
+ * 100% on-device.
  */
 export async function extractPptxSlides(bytes: Uint8Array): Promise<PresentationSlide[]> {
-  const { unzipSync, strFromU8 } = await import('fflate');
-  const files = unzipSync(bytes);
-
-  // Detect widescreen (16:9) vs standard (4:3) from ppt/presentation.xml
-  let isWidescreen = true;
-  let orderedSlidePaths: string[] = [];
-
-  const presBytes = files['ppt/presentation.xml'];
-  const presRelsBytes = files['ppt/_rels/presentation.xml.rels'];
-  if (presBytes) {
-    const presXml = strFromU8(presBytes);
-    const szMatch = presXml.match(/<p:sldSz\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/i);
-    if (szMatch?.[1] && szMatch[2]) {
-      const cx = Number(szMatch[1]);
-      const cy = Number(szMatch[2]);
-      if (cx > 0 && cy > 0) {
-        isWidescreen = cx / cy >= 1.5;
-      }
-    }
-
-    if (presRelsBytes) {
-      const relsXml = strFromU8(presRelsBytes);
-      const relMap = new Map<string, string>();
-      const relRe = /<Relationship\b[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/gi;
-      let rm: RegExpExecArray | null;
-      while ((rm = relRe.exec(relsXml)) !== null) {
-        relMap.set(rm[1]!, normalizeZipPath('ppt/', rm[2]!));
-      }
-
-      const sldIdRe = /<p:sldId\b[^>]*r:id="([^"]+)"/gi;
-      let sm: RegExpExecArray | null;
-      while ((sm = sldIdRe.exec(presXml)) !== null) {
-        const target = relMap.get(sm[1]!);
-        if (target && files[target]) {
-          orderedSlidePaths.push(target);
-        }
-      }
-    }
-  }
-
-  if (orderedSlidePaths.length === 0) {
-    orderedSlidePaths = Object.keys(files)
-      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
-      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
-  }
-
-  if (orderedSlidePaths.length === 0) {
-    throw new Error('File PowerPoint PPTX non valido (nessuna diapositiva trovata).');
-  }
-
-  const slides: PresentationSlide[] = [];
-
-  for (let i = 0; i < orderedSlidePaths.length; i++) {
-    const slidePath = orderedSlidePaths[i]!;
-    const xml = strFromU8(files[slidePath]!);
-
-    let title = '';
-    let subtitle = '';
-    const bullets: Array<{ text: string; level: number }> = [];
-    const tables: string[][][] = [];
-    const images: Array<{ bytes: Uint8Array; mimeType: string }> = [];
-
-    // 1) Parse shapes (<p:sp>) for title, subtitle, and body paragraphs
-    const spRegex = /<p:sp\b[^>]*>([\s\S]*?)<\/p:sp>/g;
-    let spMatch: RegExpExecArray | null;
-    while ((spMatch = spRegex.exec(xml)) !== null) {
-      const spXml = spMatch[1]!;
-      const phMatch = spXml.match(/<p:ph\b[^>]*type="([^"]+)"/i);
-      const phType = (phMatch?.[1] ?? '').toLowerCase();
-
-      // Skip slide number / footer / date placeholders
-      if (phType === 'sldnum' || phType === 'ftr' || phType === 'dt') continue;
-
-      const paraRe = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g;
-      let pm: RegExpExecArray | null;
-      const shapeParas: Array<{ text: string; level: number }> = [];
-
-      while ((pm = paraRe.exec(spXml)) !== null) {
-        const pInner = pm[1]!;
-        const lvlMatch = pInner.match(/<a:pPr\b[^>]*lvl="(\d+)"/i);
-        const level = lvlMatch?.[1] ? Math.min(3, parseInt(lvlMatch[1], 10)) : 0;
-
-        const tParts: string[] = [];
-        const tRe = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>|<a:br\b[^>]*\/>/g;
-        let tm: RegExpExecArray | null;
-        while ((tm = tRe.exec(pInner)) !== null) {
-          if (tm[0].startsWith('<a:br')) tParts.push(' ');
-          else if (tm[1]) tParts.push(decodeXmlEntities(tm[1]));
-        }
-
-        const lineText = tParts.join('').replace(/\s+/g, ' ').trim();
-        if (lineText) {
-          shapeParas.push({ text: lineText, level });
-        }
-      }
-
-      if (shapeParas.length === 0) continue;
-
-      if ((phType === 'title' || phType === 'ctrtitle') && !title) {
-        title = shapeParas.map((p) => p.text).join(' ');
-      } else if (phType === 'subtitle' && !subtitle) {
-        subtitle = shapeParas.map((p) => p.text).join(' ');
-      } else {
-        for (const p of shapeParas) {
-          if (!title && i === 0 && bullets.length === 0 && p.text.length <= 90) {
-            title = p.text;
-          } else if (!title && bullets.length === 0 && shapeParas.length === 1 && p.text.length <= 80) {
-            title = p.text;
-          } else {
-            bullets.push(p);
-          }
-        }
-      }
-    }
-
-    // 2) Parse tables (<a:tbl>) inside graphic frames
-    const tblRe = /<a:tbl\b[^>]*>([\s\S]*?)<\/a:tbl>/g;
-    let tblMatch: RegExpExecArray | null;
-    while ((tblMatch = tblRe.exec(xml)) !== null) {
-      const rows: string[][] = [];
-      const trRe = /<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/g;
-      let trm: RegExpExecArray | null;
-      while ((trm = trRe.exec(tblMatch[1]!)) !== null) {
-        const rowCells: string[] = [];
-        const tcRe = /<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/g;
-        let tcm: RegExpExecArray | null;
-        while ((tcm = tcRe.exec(trm[1]!)) !== null) {
-          const cellParts: string[] = [];
-          const tRe = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g;
-          let tm: RegExpExecArray | null;
-          while ((tm = tRe.exec(tcm[1]!)) !== null) {
-            if (tm[1]) cellParts.push(decodeXmlEntities(tm[1]));
-          }
-          rowCells.push(cellParts.join(' ').replace(/\s+/g, ' ').trim());
-        }
-        if (rowCells.some((c) => c.length > 0)) rows.push(rowCells);
-      }
-      if (rows.length > 0) tables.push(rows);
-    }
-
-    // 3) Resolve embedded media images referenced by this slide
-    const slideName = slidePath.split('/').pop() ?? '';
-    const relsPath = `ppt/slides/_rels/${slideName}.rels`;
-    const slideRelsBytes = files[relsPath];
-    if (slideRelsBytes) {
-      const slideRelsXml = strFromU8(slideRelsBytes);
-      const relTargetMap = new Map<string, string>();
-      const relRe = /<Relationship\b[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/gi;
-      let rm: RegExpExecArray | null;
-      while ((rm = relRe.exec(slideRelsXml)) !== null) {
-        const resolved = normalizeZipPath('ppt/slides/', rm[2]!);
-        relTargetMap.set(rm[1]!, resolved);
-      }
-
-      const embedRe = /r:embed="([^"]+)"/gi;
-      const seenPaths = new Set<string>();
-      let em: RegExpExecArray | null;
-      while ((em = embedRe.exec(xml)) !== null) {
-        const mediaPath = relTargetMap.get(em[1]!);
-        if (!mediaPath || seenPaths.has(mediaPath)) continue;
-        const ext = getFileExtension(mediaPath);
-        if (!['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) continue;
-        const mediaBytes = files[mediaPath];
-        if (mediaBytes && mediaBytes.byteLength > 64) {
-          seenPaths.add(mediaPath);
-          images.push({ bytes: mediaBytes, mimeType: guessImageMime(mediaPath) });
-        }
-      }
-    }
-
-    slides.push({
-      slideNumber: i + 1,
-      title: title || `Slide ${i + 1}`,
-      subtitle,
-      bullets,
-      tables,
-      images,
-      isWidescreen,
-    });
-  }
-
-  return slides;
+  return parsePptxPresentation(bytes);
 }
 
 /**
@@ -1118,7 +916,7 @@ export function extractLegacyPptSlides(bytes: Uint8Array): PresentationSlide[] {
           const code = dv.getUint16(p, true);
           str += code === 0x0b || code === 0x0d ? '\n' : String.fromCharCode(code);
         }
-        const cleaned = str.split(String.fromCharCode(0)).join('').trim();
+        const cleaned = normalizeOfficeGlyphs(str.split(String.fromCharCode(0)).join('')).trim();
         if (cleaned) atoms.push({ textType: lastTextType, text: cleaned });
       } else if (recType === 0x0fa8 && recLen >= 1) {
         // TextBytesAtom (Latin-1 / Windows-1252)
@@ -1127,7 +925,7 @@ export function extractLegacyPptSlides(bytes: Uint8Array): PresentationSlide[] {
           const code = stream[p]!;
           str += code === 0x0b || code === 0x0d ? '\n' : String.fromCharCode(code);
         }
-        const cleaned = str.split(String.fromCharCode(0)).join('').trim();
+        const cleaned = normalizeOfficeGlyphs(str.split(String.fromCharCode(0)).join('')).trim();
         if (cleaned) atoms.push({ textType: lastTextType, text: cleaned });
       }
 
@@ -1143,7 +941,9 @@ export function extractLegacyPptSlides(bytes: Uint8Array): PresentationSlide[] {
 
   for (const atom of atoms) {
     // Skip presenter notes (type 2) and master placeholders
-    if (atom.textType === 2 || atom.text.includes('Click to edit Master')) continue;
+    if (atom.textType === 2 || atom.text.includes('Click to edit Master') || atom.text.includes('Fare clic per modificare')) {
+      continue;
+    }
 
     const lines = atom.text
       .split('\n')
@@ -1153,11 +953,21 @@ export function extractLegacyPptSlides(bytes: Uint8Array): PresentationSlide[] {
 
     const isTitle = atom.textType === 0 || atom.textType === 6;
     if (isTitle || !current) {
+      const hasEmbeddedBody =
+        isTitle &&
+        lines.length > 1 &&
+        (lines.slice(1).some((l) => /^[•▪–-]/.test(l)) || lines.join(' ').length > 140);
       current = {
         slideNumber: slides.length + 1,
-        title: isTitle ? lines.join(' ') : `Slide ${slides.length + 1}`,
+        title: isTitle
+          ? (hasEmbeddedBody ? lines[0]! : lines.join(' ')).replace(/^[•▪–-]\s*/, '')
+          : `Slide ${slides.length + 1}`,
         subtitle: '',
-        bullets: isTitle ? [] : lines.map((text) => ({ text, level: 0 })),
+        bullets: isTitle
+          ? hasEmbeddedBody
+            ? lines.slice(1).map((text) => ({ text: text.replace(/^[•▪–-]\s*/, ''), level: 0 }))
+            : []
+          : lines.map((text) => ({ text: text.replace(/^[•▪–-]\s*/, ''), level: 0 })),
         tables: [],
         images: [],
         isWidescreen: false,
@@ -1167,7 +977,7 @@ export function extractLegacyPptSlides(bytes: Uint8Array): PresentationSlide[] {
       current.subtitle = lines.join(' ');
     } else {
       for (const line of lines) {
-        current.bullets.push({ text: line, level: 0 });
+        current.bullets.push({ text: line.replace(/^[•▪–-]\s*/, ''), level: 0 });
       }
     }
   }
@@ -1181,7 +991,11 @@ export function extractLegacyPptSlides(bytes: Uint8Array): PresentationSlide[] {
 }
 
 /**
- * Render PowerPoint slides onto crisp archival landscape PNG pages ready for PDF MST.
+ * Render PowerPoint slides onto crisp high-resolution PNG pages ready for PDF MST.
+ * Uses the full-fidelity visual PPTX layout engine whenever `slide.visualSlide` is available
+ * (preserving real slide backgrounds, coordinates, typography, colors, charts, tables, SmartArt,
+ * and PNG/JPEG/SVG/EMF/WMF graphics), and an auto-scaling zero-truncation archival layout for
+ * legacy binary `.ppt` slides.
  */
 async function renderPresentationSlidesToFiles(
   slides: readonly PresentationSlide[],
@@ -1194,11 +1008,32 @@ async function renderPresentationSlidesToFiles(
 
   for (let i = 0; i < total; i++) {
     const slide = slides[i]!;
+
+    // Full-fidelity visual rendering path for all `.pptx` / `.ppsx` / `.potx` slides
+    if (slide.visualSlide) {
+      const visualCanvas = await renderPptxVisualSlideToCanvas(slide.visualSlide);
+      try {
+        const pngFile = await canvasToFile(
+          visualCanvas,
+          `${baseName}_slide_${String(i + 1).padStart(2, '0')}.png`,
+        );
+        results.push({
+          file: pngFile,
+          sourceKind,
+          detectedChapterTitle: slide.title,
+        });
+      } finally {
+        releaseCanvas(visualCanvas);
+      }
+      continue;
+    }
+
+    // Auto-fitting archival fallback renderer for legacy binary `.ppt` slides (never clips content!)
     const W = slide.isWidescreen ? 1920 : 1600;
     const H = slide.isWidescreen ? 1080 : 1200;
-    const padX = 110;
-    const padTop = 96;
-    const padBottom = 86;
+    const padX = 96;
+    const padTop = 88;
+    const padBottom = 72;
 
     const canvas = document.createElement('canvas');
     const bitmaps: ImageBitmap[] = [];
@@ -1208,31 +1043,22 @@ async function renderPresentationSlidesToFiles(
       canvas.height = H;
       const ctx = canvas.getContext('2d')!;
 
-      // Matte archival ivory slide stock
       ctx.fillStyle = '#FAF8F4';
       ctx.fillRect(0, 0, W, H);
 
-      // Subtle editorial top accent rule
       ctx.fillStyle = '#9A3224';
-      ctx.fillRect(padX, 46, 72, 6);
+      ctx.fillRect(padX, 44, 68, 5);
 
-      // Slide header metadata
-      ctx.font = '600 22px "SF Mono", ui-monospace, monospace';
+      ctx.font = '600 20px "SF Mono", ui-monospace, monospace';
       ctx.fillStyle = '#7C756B';
-      ctx.fillText(
-        `${baseName.toUpperCase().slice(0, 44)}`,
-        padX + 92,
-        56,
-      );
+      ctx.fillText(baseName.toUpperCase().slice(0, 44), padX + 86, 54);
       const slideIdxText = `${String(i + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
       const idxW = ctx.measureText(slideIdxText).width;
-      ctx.fillText(slideIdxText, W - padX - idxW, 56);
+      ctx.fillText(slideIdxText, W - padX - idxW, 54);
 
-      // Hairline separator under top chrome
       ctx.fillStyle = 'rgba(24, 23, 21, 0.14)';
-      ctx.fillRect(padX, 74, W - padX * 2, 1.5);
+      ctx.fillRect(padX, 70, W - padX * 2, 1.5);
 
-      // Decode up to 2 embedded slide images safely
       for (const img of slide.images.slice(0, 2)) {
         try {
           if (typeof createImageBitmap !== 'undefined') {
@@ -1242,7 +1068,7 @@ async function renderPresentationSlidesToFiles(
             bitmaps.push(bm);
           }
         } catch {
-          // Skip undecodable image formats gracefully
+          // Skip undecodable formats gracefully
         }
       }
 
@@ -1250,79 +1076,111 @@ async function renderPresentationSlidesToFiles(
       const isCoverSlide = i === 0 && !hasTextContent && bitmaps.length === 0;
 
       if (isCoverSlide) {
-        // Centered editorial title cover slide
         ctx.fillStyle = '#181715';
-        ctx.font = '700 68px "Iowan Old Style", Georgia, serif';
+        ctx.font = '700 62px "Iowan Old Style", Georgia, serif';
         const titleLines = wrapTextLines(ctx, slide.title, W - padX * 2);
-        let ty = H * 0.44 - (titleLines.length - 1) * 38;
-        for (const line of titleLines.slice(0, 4)) {
+        let ty = H * 0.42 - (titleLines.length - 1) * 34;
+        for (const line of titleLines) {
           ctx.fillText(line, padX, ty);
-          ty += 82;
+          ty += 76;
         }
         if (slide.subtitle) {
           ctx.fillStyle = '#57524B';
-          ctx.font = '400 34px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+          ctx.font = '400 32px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
           const subLines = wrapTextLines(ctx, slide.subtitle, W - padX * 2);
           ty += 16;
-          for (const sl of subLines.slice(0, 3)) {
+          for (const sl of subLines) {
             ctx.fillText(sl, padX, ty);
-            ty += 46;
+            ty += 44;
           }
         }
       } else {
-        // Standard content slide
-        let y = padTop + 54;
-        ctx.fillStyle = '#181715';
-        ctx.font = '700 48px "Iowan Old Style", Georgia, serif';
-        const titleLines = wrapTextLines(ctx, slide.title, W - padX * 2);
-        for (const line of titleLines.slice(0, 2)) {
-          ctx.fillText(line, padX, y);
-          y += 58;
+        const twoCol = bitmaps.length > 0 && hasTextContent;
+        const textMaxW = twoCol ? Math.round((W - padX * 2) * 0.56) : W - padX * 2;
+        const availContentH = H - padTop - padBottom - 24;
+
+        // Dynamically measure & pick the largest readable scale where 100% of slide text fits!
+        const measureAtScale = (scale: number) => {
+          const titleSz = Math.round(44 * scale);
+          const subSz = Math.round(26 * scale);
+          const bodySz = Math.round(28 * scale);
+          const subBodySz = Math.round(24 * scale);
+
+          let totalH = 0;
+          ctx.font = `700 ${titleSz}px "Iowan Old Style", Georgia, serif`;
+          const titleLines = wrapTextLines(ctx, slide.title, W - padX * 2);
+          totalH += titleLines.length * Math.round(titleSz * 1.22);
+
+          let subLines: string[] = [];
+          if (slide.subtitle) {
+            ctx.font = `500 ${subSz}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
+            subLines = wrapTextLines(ctx, slide.subtitle, W - padX * 2);
+            totalH += subLines.length * Math.round(subSz * 1.32);
+          }
+          totalH += Math.round(20 * scale);
+
+          const bulletBlocks: Array<{ indent: number; fontSize: number; lines: string[]; level: number }> = [];
+          for (const b of slide.bullets) {
+            const indent = b.level * Math.round(32 * scale);
+            const fz = b.level === 0 ? bodySz : subBodySz;
+            ctx.font = `400 ${fz}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
+            const wrapped = wrapTextLines(ctx, b.text, Math.max(120, textMaxW - indent - 30));
+            bulletBlocks.push({ indent, fontSize: fz, lines: wrapped, level: b.level });
+            totalH += wrapped.length * Math.round(fz * 1.38) + Math.round(8 * scale);
+          }
+
+          const tableH = slide.tables.length > 0 ? slide.tables[0]!.length * Math.round(40 * scale) + 12 : 0;
+          totalH += tableH;
+          return { titleSz, subSz, titleLines, subLines, bulletBlocks, totalH };
+        };
+
+        let scale = 1.0;
+        let measured = measureAtScale(scale);
+        while (measured.totalH > availContentH && scale > 0.44) {
+          scale = Math.max(0.44, scale * 0.9);
+          measured = measureAtScale(scale);
         }
 
-        if (slide.subtitle) {
+        let y = padTop + Math.round(measured.titleSz * 0.95);
+        ctx.fillStyle = '#181715';
+        ctx.font = `700 ${measured.titleSz}px "Iowan Old Style", Georgia, serif`;
+        for (const line of measured.titleLines) {
+          ctx.fillText(line, padX, y);
+          y += Math.round(measured.titleSz * 1.22);
+        }
+
+        if (measured.subLines.length > 0) {
           ctx.fillStyle = '#57524B';
-          ctx.font = '500 28px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
-          const subLines = wrapTextLines(ctx, slide.subtitle, W - padX * 2);
-          for (const sl of subLines.slice(0, 2)) {
+          ctx.font = `500 ${measured.subSz}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
+          for (const sl of measured.subLines) {
             ctx.fillText(sl, padX, y);
-            y += 38;
+            y += Math.round(measured.subSz * 1.32);
           }
         }
 
-        y += 22;
-
-        // Split 2-column layout when slide has both text and embedded images
-        const twoCol = bitmaps.length > 0 && hasTextContent;
-        const textMaxW = twoCol ? Math.round((W - padX * 2) * 0.54) : W - padX * 2;
+        y += Math.round(16 * scale);
         const contentTopY = y;
 
-        // Draw bullets
-        for (const b of slide.bullets) {
-          if (y > H - padBottom - 24) break;
-          const indent = b.level * 36;
-          const bulletFontSize = b.level === 0 ? 30 : 26;
-          ctx.font = `400 ${bulletFontSize}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
+        for (const blk of measured.bulletBlocks) {
+          ctx.font = `400 ${blk.fontSize}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
           ctx.fillStyle = '#9A3224';
-          ctx.fillText(b.level === 0 ? '▪' : '–', padX + indent, y);
+          ctx.fillText(blk.level === 0 ? '▪' : '–', padX + blk.indent, y);
 
           ctx.fillStyle = '#181715';
-          const wrapped = wrapTextLines(ctx, b.text, textMaxW - indent - 34);
-          for (const wl of wrapped) {
-            if (y > H - padBottom - 16) break;
-            ctx.fillText(wl, padX + indent + 30, y);
-            y += bulletFontSize + 14;
+          const lineStep = Math.round(blk.fontSize * 1.38);
+          for (const wl of blk.lines) {
+            ctx.fillText(wl, padX + blk.indent + Math.round(28 * scale), y);
+            y += lineStep;
           }
-          y += 8;
+          y += Math.round(8 * scale);
         }
 
-        // Draw first table cleanly if present
-        if (slide.tables.length > 0 && y < H - padBottom - 80) {
+        if (slide.tables.length > 0 && y < H - padBottom - 40) {
           const table = slide.tables[0]!;
           const numCols = Math.max(1, Math.min(8, Math.max(...table.map((r) => r.length))));
           const colW = textMaxW / numCols;
-          const rowH = 44;
-          for (let rIdx = 0; rIdx < table.length && y + rowH < H - padBottom; rIdx++) {
+          const rowH = Math.max(28, Math.round(40 * scale));
+          for (let rIdx = 0; rIdx < table.length && y + rowH <= H - padBottom; rIdx++) {
             const row = table[rIdx]!;
             ctx.fillStyle = rIdx === 0 ? '#181715' : rIdx % 2 === 1 ? '#F2EFE9' : '#FAF8F4';
             ctx.fillRect(padX, y, textMaxW, rowH);
@@ -1330,18 +1188,17 @@ async function renderPresentationSlidesToFiles(
             ctx.strokeRect(padX, y, textMaxW, rowH);
 
             ctx.fillStyle = rIdx === 0 ? '#FAF8F4' : '#181715';
-            ctx.font = `${rIdx === 0 ? '700' : '400'} 21px -apple-system, Arial, sans-serif`;
+            ctx.font = `${rIdx === 0 ? '700' : '400'} ${Math.max(13, Math.round(20 * scale))}px -apple-system, Arial, sans-serif`;
             for (let c = 0; c < numCols; c++) {
-              const val = (row[c] ?? '').slice(0, 32);
-              ctx.fillText(val, padX + c * colW + 10, y + 29, colW - 20);
+              const val = (row[c] ?? '').slice(0, 40);
+              ctx.fillText(val, padX + c * colW + 8, y + Math.round(rowH * 0.68), colW - 16);
             }
             y += rowH;
           }
         }
 
-        // Draw embedded images
         if (bitmaps.length > 0) {
-          const imgAreaX = twoCol ? padX + textMaxW + 44 : padX;
+          const imgAreaX = twoCol ? padX + textMaxW + 40 : padX;
           const imgAreaW = twoCol ? W - padX - imgAreaX : W - padX * 2;
           const imgAreaY = contentTopY - 12;
           const imgAreaH = H - padBottom - imgAreaY;
@@ -1350,9 +1207,9 @@ async function renderPresentationSlidesToFiles(
           for (let bIdx = 0; bIdx < bitmaps.length; bIdx++) {
             const bm = bitmaps[bIdx]!;
             const sy = imgAreaY + bIdx * (slotH + 24);
-            const scale = Math.min(imgAreaW / bm.width, slotH / bm.height);
-            const drawW = Math.round(bm.width * scale);
-            const drawH = Math.round(bm.height * scale);
+            const scaleImg = Math.min(imgAreaW / bm.width, slotH / bm.height);
+            const drawW = Math.round(bm.width * scaleImg);
+            const drawH = Math.round(bm.height * scaleImg);
             const dx = imgAreaX + Math.round((imgAreaW - drawW) / 2);
             const dy = sy + Math.round((slotH - drawH) / 2);
             ctx.drawImage(bm, dx, dy, drawW, drawH);
@@ -1360,9 +1217,8 @@ async function renderPresentationSlidesToFiles(
         }
       }
 
-      // Bottom subtle colophon rule
       ctx.fillStyle = 'rgba(24, 23, 21, 0.12)';
-      ctx.fillRect(padX, H - 56, W - padX * 2, 1);
+      ctx.fillRect(padX, H - 52, W - padX * 2, 1);
 
       const pngFile = await canvasToFile(
         canvas,
