@@ -1,4 +1,4 @@
-import type { PdfConfig, PresetId, VisualFilter } from '../types';
+import type { CompressionProfile, CompressorConfig, PdfConfig, PresetId, VisualFilter } from '../types';
 import { DEFAULT_MAX_LONG_EDGE } from './memoryGuard';
 
 export interface PresetDefinition {
@@ -12,13 +12,82 @@ export interface PresetDefinition {
   patch: Partial<PdfConfig>;
 }
 
+export interface CompressorProfileDefinition {
+  id: Exclude<CompressionProfile, 'custom'>;
+  label: string;
+  hint: string;
+  quality: number;
+  maxLongEdge: number;
+  imageScalePercent: number;
+  convertToGrayscale: boolean;
+  stripMetadata: boolean;
+  compressObjectStreams: boolean;
+}
+
+export const COMPRESSOR_PROFILES: readonly CompressorProfileDefinition[] = [
+  {
+    id: 'original',
+    label: 'Massima',
+    hint: 'Qualità stampa · 94%',
+    quality: 0.94,
+    maxLongEdge: 3200,
+    imageScalePercent: 100,
+    convertToGrayscale: false,
+    stripMetadata: false,
+    compressObjectStreams: true,
+  },
+  {
+    id: 'balanced',
+    label: 'Bilanciata',
+    hint: 'Uso quotidiano · 82%',
+    quality: 0.82,
+    maxLongEdge: 2400,
+    imageScalePercent: 100,
+    convertToGrayscale: false,
+    stripMetadata: true,
+    compressObjectStreams: true,
+  },
+  {
+    id: 'compact',
+    label: 'Compatta',
+    hint: 'Email / Chat · 68%',
+    quality: 0.68,
+    maxLongEdge: 1800,
+    imageScalePercent: 85,
+    convertToGrayscale: false,
+    stripMetadata: true,
+    compressObjectStreams: true,
+  },
+  {
+    id: 'extreme',
+    label: 'Leggera B/N',
+    hint: 'Peso minimo · Grigi',
+    quality: 0.56,
+    maxLongEdge: 1400,
+    imageScalePercent: 75,
+    convertToGrayscale: true,
+    stripMetadata: true,
+    compressObjectStreams: true,
+  },
+] as const;
+
+export function createDefaultCompressorConfig(): CompressorConfig {
+  return {
+    profile: 'balanced',
+    imageScalePercent: 100,
+    convertToGrayscale: false,
+    stripMetadata: true,
+    compressObjectStreams: true,
+  };
+}
+
 export const PRESETS: readonly PresetDefinition[] = [
   {
     id: 'scan',
     label: 'Scansione Documento',
     shortLabel: 'Scansione',
     description: 'A4, auto-crop, anti-bordi, filtro nitido, OCR ricercabile',
-    badge: 'A4 · OCR',
+    badge: 'A4 · Nitido · OCR',
     defaultFilter: 'document',
     defaultAutoCrop: true,
     patch: {
@@ -33,6 +102,13 @@ export const PRESETS: readonly PresetDefinition[] = [
       quality: 0.85,
       maxLongEdge: 2400,
       maxSizeBudgetMb: null,
+      compressor: {
+        profile: 'balanced',
+        imageScalePercent: 100,
+        convertToGrayscale: false,
+        stripMetadata: true,
+        compressObjectStreams: true,
+      },
       ocr: { enabled: true, language: 'ita+eng' },
     },
   },
@@ -41,7 +117,7 @@ export const PRESETS: readonly PresetDefinition[] = [
     label: 'Album Foto',
     shortLabel: 'Album Foto',
     description: '2 foto/pagina, riempimento pulito, data EXIF, carta avorio',
-    badge: '2/pag · EXIF',
+    badge: '2/pag · Carta Avorio',
     defaultFilter: 'original',
     defaultAutoCrop: false,
     patch: {
@@ -56,15 +132,22 @@ export const PRESETS: readonly PresetDefinition[] = [
       quality: 0.9,
       maxLongEdge: 2400,
       maxSizeBudgetMb: null,
+      compressor: {
+        profile: 'original',
+        imageScalePercent: 100,
+        convertToGrayscale: false,
+        stripMetadata: false,
+        compressObjectStreams: true,
+      },
       ocr: { enabled: false, language: 'ita' },
     },
   },
   {
     id: 'lightweight',
-    label: 'Allegato Leggero',
-    shortLabel: 'Leggero',
-    description: 'A4, meno bordi, target massimo 5 MB, orientamento automatico',
-    badge: 'Max 5 MB',
+    label: 'Compatto Mail',
+    shortLabel: 'Compatto',
+    description: 'A4, anti-bordi, compressione bilanciata senza limite forzato',
+    badge: 'Leggero · Modificabile',
     defaultFilter: 'balanced',
     defaultAutoCrop: false,
     patch: {
@@ -76,9 +159,17 @@ export const PRESETS: readonly PresetDefinition[] = [
       marginMm: 2,
       backgroundColor: '#FFFFFF',
       showExifCaption: false,
-      quality: 0.78,
+      quality: 0.72,
       maxLongEdge: 1800,
-      maxSizeBudgetMb: 5,
+      // Explicitly null: weight limit is opt-in & manual in Compressor settings
+      maxSizeBudgetMb: null,
+      compressor: {
+        profile: 'compact',
+        imageScalePercent: 85,
+        convertToGrayscale: false,
+        stripMetadata: true,
+        compressObjectStreams: true,
+      },
       ocr: { enabled: false, language: 'ita' },
     },
   },
@@ -86,7 +177,7 @@ export const PRESETS: readonly PresetDefinition[] = [
 
 export function createDefaultPdfConfig(): PdfConfig {
   return {
-    preset: 'lightweight',
+    preset: 'custom',
     format: 'a4',
     orientation: 'auto',
     photosPerPage: 1,
@@ -124,6 +215,7 @@ export function createDefaultPdfConfig(): PdfConfig {
     quality: 0.84,
     maxLongEdge: DEFAULT_MAX_LONG_EDGE,
     maxSizeBudgetMb: null,
+    compressor: createDefaultCompressorConfig(),
     ocr: {
       enabled: false,
       language: 'ita',

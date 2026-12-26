@@ -50,6 +50,7 @@ export type WorkerRequest =
       quality: number;
       backgroundColor: string;
       preferPng?: boolean;
+      forceGrayscale?: boolean;
     };
 
 export type WorkerResponse =
@@ -284,6 +285,14 @@ async function handleRenderProcessed(
 
   const bgRgb = hexToRgbTuple(req.backgroundColor);
   const filtered = applyVisualFilter(buf.data, buf.width, buf.height, req.filter, bgRgb);
+  if (req.forceGrayscale) {
+    for (let i = 0; i < filtered.length; i += 4) {
+      const y = Math.round(0.299 * filtered[i]! + 0.587 * filtered[i + 1]! + 0.114 * filtered[i + 2]!);
+      filtered[i] = y;
+      filtered[i + 1] = y;
+      filtered[i + 2] = y;
+    }
+  }
   const format: 'jpeg' | 'png' = req.preferPng ? 'png' : 'jpeg';
   const bytes = await encodeRgbaToBytes(filtered, buf.width, buf.height, format, req.quality);
 

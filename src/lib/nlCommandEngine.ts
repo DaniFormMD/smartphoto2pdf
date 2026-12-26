@@ -49,6 +49,7 @@ export function parseNaturalPdfCommand(
     coverPage: { ...current.coverPage },
     signature: { ...current.signature },
     metadata: { ...current.metadata },
+    compressor: { ...current.compressor },
     ocr: { ...current.ocr },
     encryption: { ...current.encryption },
   };
@@ -138,7 +139,7 @@ export function parseNaturalPdfCommand(
     labels.push('Filtro: Originale');
   }
 
-  // 6) Weight budget (MB / GB)
+  // 6) Weight budget (MB / GB) — only enabled when explicitly requested by user
   const gbMatch = lower.match(/(?:max|massimo|sotto|limite|fino a|peso)?\s*(\d+(?:[.,]\d+)?)\s*gb\b/);
   const mbMatch = lower.match(/(?:max|massimo|sotto|limite|fino a|peso|budget)?\s*(\d+(?:[.,]\d+)?)\s*mb\b/);
   if (gbMatch?.[1]) {
@@ -147,33 +148,69 @@ export function parseNaturalPdfCommand(
     next.maxSizeBudgetMb = mb;
     labels.push(`Limite ${mb >= 1024 ? '1 GB' : `${mb} MB`}`);
   } else if (mbMatch?.[1]) {
-    const mb = Math.min(1024, Math.max(1, parseFloat(mbMatch[1].replace(',', '.'))));
+    const mb = Math.min(1024, Math.max(0.3, Math.round(parseFloat(mbMatch[1].replace(',', '.')) * 10) / 10));
     next.maxSizeBudgetMb = mb;
     labels.push(`Limite ${mb} MB`);
-  } else if (/\blegger[oa]\b|\bcompatt[oa]\b|\bemail\b|\bmail\b|\bwhatsapp\b/.test(lower)) {
-    next.maxSizeBudgetMb = 5;
-    next.quality = Math.min(next.quality, 0.78);
-    labels.push('Leggero (Max 5 MB)');
-  } else if (/\bsenza limite\b|\bpeso libero\b|\balta portata\b/.test(lower)) {
+  } else if (/\bsenza limite\b|\bpeso libero\b|\balta portata\b|\bno limite\b/.test(lower)) {
     next.maxSizeBudgetMb = null;
-    labels.push('Peso libero (fino a 1 GB)');
+    labels.push('Limite peso disattivato');
+  } else if (/\bcomprimi forte\b|\bcompressione massima\b|\bpeso minimo\b/.test(lower)) {
+    next.quality = 0.56;
+    next.maxLongEdge = 1400;
+    next.compressor = {
+      ...next.compressor,
+      profile: 'extreme',
+      imageScalePercent: 75,
+      convertToGrayscale: true,
+      stripMetadata: true,
+    };
+    labels.push('Compressore: Leggera B/N');
+  } else if (/\blegger[oa]\b|\bcompatt[oa]\b|\bcomprimi\b|\bemail\b|\bmail\b|\bwhatsapp\b/.test(lower)) {
+    next.quality = Math.min(next.quality, 0.68);
+    next.maxLongEdge = Math.min(next.maxLongEdge, 1800);
+    next.compressor = {
+      ...next.compressor,
+      profile: 'compact',
+      imageScalePercent: 85,
+    };
+    labels.push('Compressore: Compatto');
   }
 
-  // 7) Quality & resolution
+  // 7) Quality, resolution & compressor scale/grayscale
   const qualMatch = lower.match(/\bqualit[àa]\s*(\d{2,3})\s*%?/);
   if (qualMatch?.[1]) {
-    const q = Math.max(35, Math.min(98, parseInt(qualMatch[1], 10)));
+    const q = Math.max(20, Math.min(98, parseInt(qualMatch[1], 10)));
     next.quality = q / 100;
+    next.compressor = { ...next.compressor, profile: 'custom' };
     labels.push(`Qualità ${q}%`);
   } else if (/\balta qualit[àa]\b|\bmassima qualit[àa]\b|\b4k\b/.test(lower)) {
     next.quality = 0.94;
     next.maxLongEdge = 4096;
+    next.compressor = {
+      ...next.compressor,
+      profile: 'original',
+      imageScalePercent: 100,
+      convertToGrayscale: false,
+    };
     labels.push('Alta qualità (4K)');
   }
 
-  const pxMatch = lower.match(/\b(1400|1800|2400|3200|4096)\s*px\b/);
+  const scaleMatch = lower.match(/\bscala\s*(\d{2,3})\s*%/);
+  if (scaleMatch?.[1]) {
+    const sc = Math.max(40, Math.min(100, parseInt(scaleMatch[1], 10)));
+    next.compressor = { ...next.compressor, profile: 'custom', imageScalePercent: sc };
+    labels.push(`Scala ${sc}%`);
+  }
+
+  if (/\bscala di grigi\b|\bgrigi\b|\bgrayscale\b/.test(lower)) {
+    next.compressor = { ...next.compressor, profile: 'custom', convertToGrayscale: true };
+    labels.push('Compressore: Grigi');
+  }
+
+  const pxMatch = lower.match(/\b(1200|1400|1600|1800|2400|3200|4096)\s*px\b/);
   if (pxMatch?.[1]) {
     next.maxLongEdge = parseInt(pxMatch[1], 10);
+    next.compressor = { ...next.compressor, profile: 'custom' };
     labels.push(`Risoluzione ${next.maxLongEdge} px`);
   }
 

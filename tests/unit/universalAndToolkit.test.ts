@@ -3,8 +3,8 @@ import { strToU8, zipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { parseNaturalPdfCommand } from '../../src/lib/nlCommandEngine';
 import { buildPdfFromPayloads, computeImageDrawRect } from '../../src/lib/pdfEngine';
-import { editExistingPdf, mergeExistingPdfs } from '../../src/lib/pdfToolkit';
-import { createDefaultPdfConfig } from '../../src/lib/presets';
+import { compressExistingPdf, editExistingPdf, mergeExistingPdfs } from '../../src/lib/pdfToolkit';
+import { createDefaultPdfConfig, PRESETS } from '../../src/lib/presets';
 import {
   extractDocxBlocks,
   extractHtmlBlocks,
@@ -12,7 +12,10 @@ import {
   parseCsvRows,
   parseMarkdownBlocks,
 } from '../../src/lib/universalConverter';
-import { createTransparentPng } from '../helpers/syntheticImages';
+import {
+  createHighResNoisyJpeg,
+  createTransparentPng,
+} from '../helpers/syntheticImages';
 
 describe('Smart Anti-Border Fitting & Natural-Language Command Engine', () => {
   it('eliminates white borders on 3:4 phone photos in smart mode while protecting ultra-tall screenshots', () => {
@@ -212,5 +215,65 @@ describe('All-in-One PDF Toolkit (Merge, Edit, Cover Page, Signature Stamp)', ()
     expect(built.pageCount).toBe(2);
     const parsed = await PDFDocument.load(built.bytes);
     expect(parsed.getPageCount()).toBe(2);
+  });
+
+  it('keeps weight limit opt-in (off by default) across defaults & presets and parses custom decimal MB & compressor directives', () => {
+    const def = createDefaultPdfConfig();
+    expect(def.maxSizeBudgetMb).toBeNull();
+    for (const preset of PRESETS) {
+      expect(preset.patch.maxSizeBudgetMb ?? null).toBeNull();
+    }
+
+    // "compatto" configures compact compressor WITHOUT forcing a 5 MB cap
+    const compactRes = parseNaturalPdfCommand('Fallo compatto per email', def);
+    expect(compactRes.nextConfig.maxSizeBudgetMb).toBeNull();
+    expect(compactRes.nextConfig.compressor.profile).toBe('compact');
+
+    // Explicit manual decimal MB + scale + grayscale
+    const manualRes = parseNaturalPdfCommand('Limite 3.5 MB, scala 75%, scala di grigi', def);
+    expect(manualRes.nextConfig.maxSizeBudgetMb).toBe(3.5);
+    expect(manualRes.nextConfig.compressor.imageScalePercent).toBe(75);
+    expect(manualRes.nextConfig.compressor.convertToGrayscale).toBe(true);
+  });
+
+  it('compresses an existing image-heavy PDF by recompressing embedded JPEG streams and stripping metadata', async () => {
+    const bigJpeg = createHighResNoisyJpeg(1000, 1400, 95);
+    const srcDoc = await PDFDocument.create();
+    srcDoc.setCreator('Bloated Creator App');
+    srcDoc.setProducer('Bloated Producer');
+    const embedded = await srcDoc.embedJpg(bigJpeg.bytes);
+    const page = srcDoc.addPage([595.28, 841.89]);
+    page.drawImage(embedded, { x: 0, y: 0, width: 595.28, height: 841.89 });
+    const srcBytes = await srcDoc.save({ useObjectStreams: false });
+
+    // Deterministic JPEG reencoder using jpeg-js helper for Node/Vitest
+    const compressed = await compressExistingPdf(
+      srcBytes,
+      {
+        quality: 0.45,
+        maxLongEdge: 900,
+        imageScalePercent: 80,
+        convertToGrayscale: true,
+        stripMetadata: true,
+        compressObjectStreams: true,
+        maxSizeBudgetMb: null,
+        outputTitle: 'Archivio Compresso',
+      },
+      {
+        reencodeJpeg: async (_bytes, params) => {
+          const smaller = createHighResNoisyJpeg(500, 700, Math.round(params.quality * 100));
+          return { bytes: smaller.bytes, width: smaller.width, height: smaller.height };
+        },
+      },
+    );
+
+    expect(compressed.pageCount).toBe(1);
+    expect(compressed.imagesRecompressed).toBe(1);
+    expect(compressed.compressedSizeBytes).toBeLessThan(compressed.originalSizeBytes);
+    expect(compressed.savedPercent).toBeGreaterThan(20);
+    expect(compressed.budgetMet).toBe(true);
+
+    const parsed = await PDFDocument.load(compressed.bytes);
+    expect(parsed.getPageCount()).toBe(1);
   });
 });

@@ -81,24 +81,25 @@ export function PhotoGrid({
     <section aria-label="Fogli acquisiti" className="space-y-3">
       {/* Studio Intelligence Bar: Smart Auto-Ordering + Split PDF */}
       <div
-        className="surface-card rounded-md p-2.5 space-y-2"
+        className="surface-card rounded-2xl p-3 space-y-2.5"
         aria-label="Strumenti intelligenti di ordinamento e taglio"
       >
         <div className="flex items-center justify-between gap-2">
           <span
-            className="font-mono-index text-[10px] font-semibold uppercase tracking-[0.14em]"
-            style={{ color: 'var(--text-muted)' }}
+            className="text-[12px] font-semibold"
+            style={{ color: 'var(--text-secondary)' }}
           >
-            Fogli ({photos.length})
-            {chapters.length > 1 ? ` · ${chapters.length} Capitoli` : ''}
+            {photos.length} {photos.length === 1 ? 'foglio' : 'fogli'}
+            {chapters.length > 1 ? ` · ${chapters.length} capitoli rilevati` : ''}
           </span>
           {canUndoOrder && (
             <button
               id="btn-undo-order"
               type="button"
               onClick={onUndoOrder}
-              className="min-h-[34px] px-2 rounded-sm text-[11px] font-semibold inline-flex items-center gap-1 border cursor-pointer"
+              className="min-h-[32px] px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 border cursor-pointer"
               style={{
+                backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border-strong)',
                 color: 'var(--text-primary)',
               }}
@@ -109,16 +110,16 @@ export function PhotoGrid({
           )}
         </div>
 
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-3 gap-2">
           <button
             id="btn-smart-order-fast"
             type="button"
             disabled={photos.length < 2 || isAnalyzingOrder}
             onClick={() => onAutoOrder(false)}
-            className="min-h-[44px] px-2 rounded-sm text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 border active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-45"
+            className="min-h-[44px] px-2.5 rounded-xl text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 border active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-45"
             style={{
               backgroundColor: 'var(--bg-canvas)',
-              borderColor: 'var(--border-strong)',
+              borderColor: 'var(--border-hairline)',
               color: 'var(--text-primary)',
             }}
             title="Analizza date EXIF, numeri nei nomi file e contesto visivo"
@@ -136,10 +137,10 @@ export function PhotoGrid({
             type="button"
             disabled={photos.length < 2 || isAnalyzingOrder}
             onClick={() => onAutoOrder(true)}
-            className="min-h-[44px] px-2 rounded-sm text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 border active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-45"
+            className="min-h-[44px] px-2.5 rounded-xl text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 border active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-45"
             style={{
               backgroundColor: 'var(--bg-canvas)',
-              borderColor: 'var(--border-strong)',
+              borderColor: 'var(--border-hairline)',
               color: 'var(--text-primary)',
             }}
             title="Legge i numeri di pagina e i titoli dei capitoli stampati nelle foto (OCR)"
@@ -153,7 +154,7 @@ export function PhotoGrid({
             type="button"
             disabled={isAnalyzingOrder}
             onClick={onOpenSplitter}
-            className="min-h-[44px] px-2 rounded-sm text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 border active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-45"
+            className="min-h-[44px] px-2.5 rounded-xl text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 border active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-45"
             style={{
               backgroundColor: 'var(--accent-soft)',
               borderColor: 'var(--accent)',
@@ -167,7 +168,7 @@ export function PhotoGrid({
 
         {isAnalyzingOrder && analysisStatus && (
           <p
-            className="font-mono-index text-[11px] flex items-center gap-1.5 pt-0.5"
+            className="text-[11.5px] font-medium flex items-center gap-1.5 pt-0.5"
             style={{ color: 'var(--accent)' }}
           >
             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />

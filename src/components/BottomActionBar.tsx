@@ -14,6 +14,7 @@ import type { ExportProgress } from '../types';
 interface BottomActionBarProps {
   photoCount: number;
   isImporting: boolean;
+  hasCustomBadge?: boolean;
   exportProgress: ExportProgress;
   onCameraFiles: (files: FileList | null) => void;
   onGalleryFiles: (files: FileList | null) => void;
@@ -29,6 +30,7 @@ interface BottomActionBarProps {
 export function BottomActionBar({
   photoCount,
   isImporting,
+  hasCustomBadge = false,
   exportProgress,
   onCameraFiles,
   onGalleryFiles,
@@ -83,11 +85,11 @@ export function BottomActionBar({
               <span className="shrink-0 ml-2">{exportProgress.percent}%</span>
             </div>
             <div
-              className="h-[3px] w-full overflow-hidden"
+              className="h-1 rounded-full w-full overflow-hidden"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
               <div
-                className="h-full transition-all duration-200"
+                className="h-full rounded-full transition-all duration-200"
                 style={{
                   width: `${Math.max(6, exportProgress.percent)}%`,
                   backgroundColor: 'var(--accent)',
@@ -98,13 +100,13 @@ export function BottomActionBar({
         )}
 
         {photoCount > 0 && (
-          <div className="flex items-stretch gap-1.5">
+          <div className="flex items-stretch gap-2">
             <button
               id="btn-dock-preview"
               type="button"
               disabled={isExporting}
               onClick={onOpenPreview}
-              className="min-h-[48px] px-3.5 rounded-md border font-semibold text-[13px] inline-flex items-center justify-center gap-1.5 active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-45 shrink-0"
+              className="min-h-[48px] px-4 rounded-xl border font-semibold text-[13px] inline-flex items-center justify-center gap-1.5 active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-45 shrink-0"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border-strong)',
@@ -121,7 +123,7 @@ export function BottomActionBar({
               type="button"
               disabled={isExporting || isImporting}
               onClick={onExportPdf}
-              className="flex-1 min-h-[48px] px-4 rounded-md font-bold text-[14px] tracking-wide flex items-center justify-center gap-2 active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-60"
+              className="flex-1 min-h-[48px] px-4 rounded-xl font-bold text-[14px] tracking-wide flex items-center justify-center gap-2 active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-60"
               style={{
                 backgroundColor: 'var(--accent)',
                 color: '#FAF8F4',
@@ -148,7 +150,7 @@ export function BottomActionBar({
             type="button"
             disabled={isImporting || isExporting}
             onClick={() => cameraInputRef.current?.click()}
-            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            className="min-h-[50px] rounded-xl border flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-hairline)',
@@ -164,7 +166,7 @@ export function BottomActionBar({
             type="button"
             disabled={isImporting || isExporting}
             onClick={() => galleryInputRef.current?.click()}
-            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            className="min-h-[50px] rounded-xl border flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-hairline)',
@@ -180,11 +182,11 @@ export function BottomActionBar({
             type="button"
             disabled={isExporting}
             onClick={onOpenSplitter}
-            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            className="min-h-[50px] rounded-xl border flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-hairline)',
-              color: 'var(--accent)',
+              color: 'var(--text-primary)',
             }}
           >
             <Scissors className="w-[18px] h-[18px]" />
@@ -196,7 +198,7 @@ export function BottomActionBar({
             type="button"
             disabled={isExporting}
             onClick={onOpenTools}
-            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            className="min-h-[50px] rounded-xl border flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-hairline)',
@@ -212,13 +214,20 @@ export function BottomActionBar({
             type="button"
             disabled={isExporting}
             onClick={onOpenSettings}
-            className="min-h-[48px] rounded-md border flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
+            className="relative min-h-[50px] rounded-xl border flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold active:translate-y-[1px] transition-transform cursor-pointer disabled:opacity-50"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-hairline)',
               color: 'var(--text-primary)',
             }}
           >
+            {hasCustomBadge && (
+              <span
+                className="absolute top-1.5 right-2.5 w-2 h-2 rounded-full"
+                style={{ backgroundColor: 'var(--accent)' }}
+                aria-hidden="true"
+              />
+            )}
             <SlidersHorizontal className="w-[18px] h-[18px]" />
             Opzioni
           </button>

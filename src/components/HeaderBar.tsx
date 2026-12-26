@@ -31,7 +31,7 @@ export function HeaderBar({
       className="sticky top-0 z-30 pt-safe pb-2.5 px-4 border-b"
       style={{
         backgroundColor: 'var(--bg-dock)',
-        borderColor: 'var(--border-strong)',
+        borderColor: 'var(--border-hairline)',
         backdropFilter: 'blur(12px)',
         WebkitBackdropFilter: 'blur(12px)',
       }}
@@ -40,7 +40,7 @@ export function HeaderBar({
         <div className="flex items-center gap-3 min-w-0">
           {/* Editorial folio monogram */}
           <div
-            className="w-9 h-9 rounded-md flex flex-col items-center justify-center shrink-0 border"
+            className="w-10 h-10 rounded-xl flex flex-col items-center justify-center shrink-0 border"
             style={{
               backgroundColor: 'var(--ink-btn)',
               color: 'var(--ink-btn-text)',
@@ -48,23 +48,23 @@ export function HeaderBar({
             }}
             aria-hidden="true"
           >
-            <span className="font-mono-index text-[9px] font-bold tracking-widest leading-none">
+            <span className="font-mono-index text-[9.5px] font-bold tracking-widest leading-none">
               MST
             </span>
             <span
-              className="w-4 h-[2px] mt-1"
+              className="w-4 h-[2.5px] rounded-full mt-1"
               style={{ backgroundColor: 'var(--accent)' }}
             />
           </div>
 
           <div className="min-w-0">
-            <div className="flex items-baseline gap-2">
+            <div className="flex items-center gap-2">
               <h1 className="font-editorial text-[20px] font-bold tracking-tight leading-none">
                 PDF MST
               </h1>
               {isOffline && (
                 <span
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[10px] font-mono-index uppercase tracking-wider border"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border"
                   style={{
                     backgroundColor: 'var(--success-soft)',
                     color: 'var(--success)',
@@ -78,28 +78,28 @@ export function HeaderBar({
             </div>
 
             <p
-              className="font-mono-index text-[11px] leading-tight mt-1 truncate"
+              className="text-[12px] leading-tight mt-0.5 truncate"
               style={{ color: 'var(--text-secondary)' }}
             >
               {photoCount > 0 ? (
-                <span>
-                  {String(photoCount).padStart(2, '0')} FOTO · {String(pageCount).padStart(2, '0')}{' '}
-                  PAG · ~{formatBytes(estimatedSizeBytes)}
+                <span className="font-mono-index text-[11.5px]">
+                  {photoCount} {photoCount === 1 ? 'file' : 'file'} · {pageCount}{' '}
+                  {pageCount === 1 ? 'pag.' : 'pag.'} · ~{formatBytes(estimatedSizeBytes)}
                 </span>
               ) : (
-                <span>ON-DEVICE · OFFLINE · PORTATA 1 GB</span>
+                <span>Privato sul dispositivo · Offline · Fino a 1 GB</span>
               )}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           {canInstallPwa && (
             <button
               id="btn-install-pwa"
               type="button"
               onClick={onInstallPwa}
-              className="min-h-[44px] px-3 rounded-md text-[12px] font-semibold inline-flex items-center gap-1.5 border active:translate-y-[1px] transition-transform cursor-pointer"
+              className="min-h-[40px] px-3 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 border active:translate-y-[1px] transition-transform cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 color: 'var(--text-primary)',
@@ -116,12 +116,16 @@ export function HeaderBar({
             id="btn-toggle-theme"
             type="button"
             onClick={onCycleTheme}
-            className="min-w-[44px] min-h-[44px] rounded-md flex items-center justify-center active:translate-y-[1px] transition-transform cursor-pointer"
+            className="min-w-[42px] min-h-[42px] rounded-xl flex items-center justify-center active:translate-y-[1px] transition-transform cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
             aria-label={`Tema attuale: ${theme}. Tocca per cambiare`}
             title={`Tema: ${theme}`}
           >
-            {theme === 'dark' ? <Sun className="w-[18px] h-[18px]" /> : <Moon className="w-[18px] h-[18px]" />}
+            {theme === 'dark' ? (
+              <Sun className="w-[18px] h-[18px]" />
+            ) : (
+              <Moon className="w-[18px] h-[18px]" />
+            )}
           </button>
 
           {photoCount > 0 && (
@@ -129,7 +133,7 @@ export function HeaderBar({
               id="btn-clear-all"
               type="button"
               onClick={onClearAll}
-              className="min-w-[44px] min-h-[44px] rounded-md flex items-center justify-center active:translate-y-[1px] transition-transform cursor-pointer"
+              className="min-w-[42px] min-h-[42px] rounded-xl flex items-center justify-center active:translate-y-[1px] transition-transform cursor-pointer"
               style={{ color: 'var(--danger)' }}
               aria-label="Svuota tutte le foto"
               title="Svuota tutte le foto"

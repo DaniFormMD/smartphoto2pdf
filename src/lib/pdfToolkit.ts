@@ -1,4 +1,5 @@
 import type { SignaturePosition } from '../types';
+import { computeSafeDimensions, releaseCanvas, releaseImageBitmap } from './memoryGuard';
 import { encryptPdfBytes } from './pdfEncryption';
 import { buildSafePdfFileName, resolveTemplateText, sanitizeWinAnsi } from './pdfEngine';
 
@@ -239,5 +240,271 @@ export async function editExistingPdf(
     fileName: buildSafePdfFileName(title),
     pageCount: totalOut,
     sizeBytes: outBytes.byteLength,
+  };
+}
+
+export interface ExistingPdfCompressOptions {
+  /** JPEG quality 0.20..0.96 */
+  quality: number;
+  /** Max image long edge in pixels (800..4096) */
+  maxLongEdge: number;
+  /** Additional scale percentage (40..100) */
+  imageScalePercent: number;
+  /** Convert embedded JPEG images to perceptual grayscale */
+  convertToGrayscale: boolean;
+  /** Clear producer/creator/subject metadata from PDF dictionary */
+  stripMetadata: boolean;
+  /** Use PDF object streams (lossless structural compression) */
+  compressObjectStreams: boolean;
+  /** Optional explicit user MB limit (null = single-pass with exact chosen settings) */
+  maxSizeBudgetMb: number | null;
+  outputTitle?: string;
+}
+
+export interface CompressedPdfOutput {
+  bytes: Uint8Array;
+  fileName: string;
+  pageCount: number;
+  originalSizeBytes: number;
+  compressedSizeBytes: number;
+  savedPercent: number;
+  imagesRecompressed: number;
+  appliedQuality: number;
+  budgetMet: boolean;
+}
+
+export interface JpegReencodeParams {
+  maxLongEdge: number;
+  quality: number;
+  grayscale: boolean;
+}
+
+export interface JpegReencodeResult {
+  bytes: Uint8Array;
+  width: number;
+  height: number;
+}
+
+export interface CompressPdfDependencies {
+  reencodeJpeg?: (
+    jpegBytes: Uint8Array,
+    params: JpegReencodeParams,
+  ) => Promise<JpegReencodeResult | null>;
+  onProgress?: (percent: number, message: string) => void;
+}
+
+async function defaultBrowserReencodeJpeg(
+  jpegBytes: Uint8Array,
+  params: JpegReencodeParams,
+): Promise<JpegReencodeResult | null> {
+  if (typeof document === 'undefined' || typeof createImageBitmap === 'undefined') {
+    return null;
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  const canvas = document.createElement('canvas');
+  try {
+    const copy = new Uint8Array(jpegBytes.byteLength);
+    copy.set(jpegBytes);
+    bitmap = await createImageBitmap(new Blob([copy], { type: 'image/jpeg' }));
+    const safe = computeSafeDimensions(bitmap.width, bitmap.height, params.maxLongEdge);
+    canvas.width = safe.width;
+    canvas.height = safe.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: params.grayscale });
+    if (!ctx) return null;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, safe.width, safe.height);
+    ctx.drawImage(bitmap, 0, 0, safe.width, safe.height);
+
+    if (params.grayscale) {
+      const imgData = ctx.getImageData(0, 0, safe.width, safe.height);
+      const px = imgData.data;
+      for (let i = 0; i < px.length; i += 4) {
+        const y = Math.round(0.299 * px[i]! + 0.587 * px[i + 1]! + 0.114 * px[i + 2]!);
+        px[i] = y;
+        px[i + 1] = y;
+        px[i + 2] = y;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    const outBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('JPEG encode failed'))),
+        'image/jpeg',
+        params.quality,
+      );
+    });
+    const outBytes = new Uint8Array(await outBlob.arrayBuffer());
+    return { bytes: outBytes, width: safe.width, height: safe.height };
+  } catch {
+    return null;
+  } finally {
+    releaseImageBitmap(bitmap);
+    releaseCanvas(canvas);
+  }
+}
+
+/**
+ * 100% On-Device Existing PDF Compressor.
+ * Re-compresses embedded JPEG XObject streams (preserving vector text, fonts, and links),
+ * strips optional metadata bloat, applies PDF object-stream compression, and honors
+ * any manual user MB budget target.
+ */
+export async function compressExistingPdf(
+  pdfBytes: Uint8Array,
+  options: ExistingPdfCompressOptions,
+  deps: CompressPdfDependencies = {},
+): Promise<CompressedPdfOutput> {
+  const { PDFArray, PDFDocument, PDFName, PDFNumber, PDFRawStream } = await import('pdf-lib');
+  const reencodeFn = deps.reencodeJpeg ?? defaultBrowserReencodeJpeg;
+  const originalSizeBytes = pdfBytes.byteLength;
+  const budgetBytes =
+    options.maxSizeBudgetMb !== null && options.maxSizeBudgetMb > 0
+      ? Math.floor(options.maxSizeBudgetMb * 1024 * 1024)
+      : null;
+
+  const baseScale = Math.max(40, Math.min(100, options.imageScalePercent)) / 100;
+  let currentQuality = Math.max(0.2, Math.min(0.96, options.quality));
+  let currentScale = 1.0;
+
+  const runPass = async (
+    quality: number,
+    scale: number,
+    passLabel: string,
+  ): Promise<{ bytes: Uint8Array; pageCount: number; imagesRecompressed: number }> => {
+    deps.onProgress?.(18, passLabel);
+    const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+    const targetLongEdge = Math.max(420, Math.round(options.maxLongEdge * baseScale * scale));
+
+    const imageName = PDFName.of('Image');
+    const subtypeKey = PDFName.of('Subtype');
+    const filterKey = PDFName.of('Filter');
+    const dctName = PDFName.of('DCTDecode');
+    const colorSpaceKey = PDFName.of('ColorSpace');
+    const cmykName = PDFName.of('DeviceCMYK');
+    const smaskKey = PDFName.of('SMask');
+    const widthKey = PDFName.of('Width');
+    const heightKey = PDFName.of('Height');
+    const lengthKey = PDFName.of('Length');
+
+    const candidates: Array<{
+      ref: import('pdf-lib').PDFRef;
+      stream: import('pdf-lib').PDFRawStream;
+    }> = [];
+
+    for (const [ref, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFRawStream)) continue;
+      const dict = obj.dict;
+      if (dict.get(subtypeKey) !== imageName) continue;
+      if (dict.get(colorSpaceKey) === cmykName) continue;
+      if (dict.has(smaskKey)) continue;
+
+      const filter = dict.get(filterKey);
+      const isJpeg =
+        filter === dctName ||
+        (filter instanceof PDFArray && filter.size() === 1 && filter.get(0) === dctName);
+      if (!isJpeg) continue;
+
+      // Skip tiny icons/stamps (< 4 KB)
+      if (obj.contents.byteLength < 4_096) continue;
+      candidates.push({ ref, stream: obj });
+    }
+
+    let imagesRecompressed = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const { ref, stream } = candidates[i]!;
+      deps.onProgress?.(
+        25 + Math.round(((i + 1) / Math.max(1, candidates.length)) * 55),
+        `${passLabel} · immagine ${i + 1}/${candidates.length}`,
+      );
+
+      const reencoded = await reencodeFn(stream.contents, {
+        maxLongEdge: targetLongEdge,
+        quality,
+        grayscale: options.convertToGrayscale,
+      });
+
+      if (reencoded && reencoded.bytes.byteLength < stream.contents.byteLength) {
+        stream.dict.set(widthKey, PDFNumber.of(reencoded.width));
+        stream.dict.set(heightKey, PDFNumber.of(reencoded.height));
+        stream.dict.set(lengthKey, PDFNumber.of(reencoded.bytes.byteLength));
+        pdfDoc.context.assign(ref, PDFRawStream.of(stream.dict, reencoded.bytes));
+        imagesRecompressed++;
+      }
+    }
+
+    if (options.stripMetadata) {
+      pdfDoc.setCreator('');
+      pdfDoc.setProducer('');
+      pdfDoc.setSubject('');
+      pdfDoc.setKeywords([]);
+    }
+
+    deps.onProgress?.(88, 'Salvataggio PDF compresso...');
+    const outBytes = await pdfDoc.save({
+      useObjectStreams: options.compressObjectStreams,
+    });
+    return {
+      bytes: outBytes,
+      pageCount: pdfDoc.getPageCount(),
+      imagesRecompressed,
+    };
+  };
+
+  let best = await runPass(
+    currentQuality,
+    currentScale,
+    `Compressione (${Math.round(currentQuality * 100)}%)`,
+  );
+
+  let iterations = 0;
+  const MAX_ITERATIONS = 5;
+  while (
+    budgetBytes !== null &&
+    best.bytes.byteLength > budgetBytes &&
+    iterations < MAX_ITERATIONS
+  ) {
+    iterations++;
+    const ratio = (budgetBytes * 0.92) / best.bytes.byteLength;
+    currentQuality = Math.max(0.22, Number((currentQuality * Math.min(0.84, Math.max(0.62, ratio))).toFixed(2)));
+    currentScale = Math.max(0.32, Number((currentScale * Math.min(0.86, Math.max(0.6, Math.sqrt(ratio)))).toFixed(2)));
+    const next = await runPass(
+      currentQuality,
+      currentScale,
+      `Passaggio ${iterations + 1} (${Math.round(currentQuality * 100)}%)`,
+    );
+    if (next.bytes.byteLength < best.bytes.byteLength) {
+      best = next;
+    } else {
+      break;
+    }
+  }
+
+  // Never return a larger file than input unless metadata/object structure slightly grew and user didn't want bigger
+  const finalBytes =
+    best.bytes.byteLength <= originalSizeBytes || options.convertToGrayscale || options.stripMetadata
+      ? best.bytes
+      : pdfBytes;
+
+  const savedPercent =
+    originalSizeBytes > 0
+      ? Math.max(0, Math.round(((originalSizeBytes - finalBytes.byteLength) / originalSizeBytes) * 100))
+      : 0;
+
+  deps.onProgress?.(100, 'Compressione completata');
+
+  const outTitle = options.outputTitle?.trim() || 'PDF_MST_Compresso';
+  return {
+    bytes: finalBytes,
+    fileName: buildSafePdfFileName(outTitle),
+    pageCount: best.pageCount,
+    originalSizeBytes,
+    compressedSizeBytes: finalBytes.byteLength,
+    savedPercent,
+    imagesRecompressed: best.imagesRecompressed,
+    appliedQuality: currentQuality,
+    budgetMet: budgetBytes === null ? true : finalBytes.byteLength <= budgetBytes,
   };
 }

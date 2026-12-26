@@ -317,4 +317,55 @@ test.describe('PDF MST Mobile PWA End-to-End', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('keeps weight limit opt-in by default, allows custom manual MB & Compressor settings, and compresses an existing PDF', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // Create a synthetic existing PDF containing a high-res JPEG to compress
+    const samplePdfPath = path.join(fixtures.dir, 'pesante.pdf');
+    const srcPdf = await PDFDocument.create();
+    const imgBytes = fs.readFileSync(fixtures.highResJpeg);
+    const embedded = await srcPdf.embedJpg(imgBytes);
+    const p = srcPdf.addPage([595.28, 841.89]);
+    p.drawImage(embedded, { x: 0, y: 0, width: 595.28, height: 841.89 });
+    const rawPdfBytes = await srcPdf.save({ useObjectStreams: false });
+    fs.writeFileSync(samplePdfPath, Buffer.from(rawPdfBytes));
+
+    await page.goto('/');
+
+    // 1) Open Compressor directly from Empty State tile and compress the existing PDF
+    await page.locator('#btn-empty-compress-pdf').click();
+    await expect(page.locator('#pdf-tools-sheet-backdrop')).toBeVisible();
+    await page.locator('#input-compress-pdf').setInputFiles(samplePdfPath);
+    await page.locator('#btn-execute-compress-pdf').click();
+    await expect(page.locator('#tools-download-banner')).toBeVisible();
+    await page.locator('#btn-tools-close').click();
+
+    // 2) Upload a photo and confirm weight limit is OFF by default even after selecting Compatto preset
+    await page.locator('#input-gallery').setInputFiles([fixtures.highResJpeg]);
+    await expect(page.getByTestId('photo-card-0')).toBeVisible();
+    await page.locator('#btn-preset-lightweight').click();
+
+    // Open Compressor tab directly via clickable status pill
+    await page.locator('#btn-quick-compressor').click();
+    await expect(page.locator('#settings-sheet-backdrop')).toBeVisible();
+    await expect(page.locator('#toggle-budget-limit')).not.toBeChecked();
+
+    // Manually enter custom decimal limit 3.5 MB
+    await page.locator('#input-budget-mb').fill('3.5');
+    await page.locator('#input-budget-mb').blur();
+    await expect(page.locator('#toggle-budget-limit')).toBeChecked();
+
+    // Toggle Compressor grayscale option
+    await page.locator('#toggle-compressor-grayscale').check({ force: true });
+    await page.locator('#btn-settings-close').click();
+
+    await expect(page.locator('#btn-quick-compressor')).toContainText('Limite: 3.5 MB');
+    await expect(page.locator('#btn-quick-compressor')).toContainText('Grigi');
+
+    expect(pageErrors).toEqual([]);
+  });
 });

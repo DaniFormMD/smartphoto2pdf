@@ -43,6 +43,7 @@ export interface RenderPhotoOptions {
   quality: number;
   backgroundColor: string;
   preferPng?: boolean;
+  forceGrayscale?: boolean;
 }
 
 export interface RenderedPhotoBytes {
@@ -59,6 +60,7 @@ export interface PurePipelineOptions {
   cropQuad: CropQuad;
   filter: VisualFilter;
   backgroundColor?: string;
+  forceGrayscale?: boolean;
 }
 
 const HEIC_BRANDS = ['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'heim', 'heis'];
@@ -250,6 +252,14 @@ export function processRgbaPipeline(
 
   const bgRgb = hexToRgbTuple(options.backgroundColor ?? '#FFFFFF');
   const filtered = applyVisualFilter(buf.data, buf.width, buf.height, options.filter, bgRgb);
+  if (options.forceGrayscale) {
+    for (let i = 0; i < filtered.length; i += 4) {
+      const y = Math.round(0.299 * filtered[i]! + 0.587 * filtered[i + 1]! + 0.114 * filtered[i + 2]!);
+      filtered[i] = y;
+      filtered[i + 1] = y;
+      filtered[i + 2] = y;
+    }
+  }
   return { data: filtered, width: buf.width, height: buf.height };
 }
 
@@ -790,6 +800,7 @@ export async function renderPhotoForExport(
       quality: options.quality,
       backgroundColor: options.backgroundColor,
       preferPng: options.preferPng,
+      forceGrayscale: options.forceGrayscale,
     });
     if (res && res.ok) {
       return {
@@ -811,6 +822,7 @@ export async function renderPhotoForExport(
     cropQuad: photo.cropQuad,
     filter: photo.filter,
     backgroundColor: options.backgroundColor,
+    forceGrayscale: options.forceGrayscale,
   });
 
   const canvas = document.createElement('canvas');

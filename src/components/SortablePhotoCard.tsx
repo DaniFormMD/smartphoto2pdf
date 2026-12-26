@@ -53,7 +53,7 @@ export function SortablePhotoCard({
     <article
       ref={setNodeRef}
       style={style}
-      className="surface-card rounded-md overflow-hidden flex flex-col select-none"
+      className="surface-card rounded-2xl overflow-hidden flex flex-col select-none"
       data-testid={`photo-card-${index}`}
     >
       {/* Contact-sheet header strip with archival index number */}

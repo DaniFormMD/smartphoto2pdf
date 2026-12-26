@@ -186,6 +186,21 @@ export interface EncryptionConfig {
   userPassword: string;
 }
 
+export type CompressionProfile = 'original' | 'balanced' | 'compact' | 'extreme' | 'custom';
+
+export interface CompressorConfig {
+  /** Selected quick compressor preset or 'custom' when tweaked manually */
+  profile: CompressionProfile;
+  /** Downscale percentage applied before JPEG encoding (40..100, default 100) */
+  imageScalePercent: number;
+  /** Convert color images to soft grayscale to cut PDF size ~35-50% */
+  convertToGrayscale: boolean;
+  /** Omit software creator/producer metadata boilerplate from output PDF */
+  stripMetadata: boolean;
+  /** Enable lossless PDF object-stream compression (pdf-lib useObjectStreams) */
+  compressObjectStreams: boolean;
+}
+
 export interface PdfConfig {
   preset: PresetId;
   format: PageFormat;
@@ -204,12 +219,14 @@ export interface PdfConfig {
   coverPage: CoverPageConfig;
   signature: SignatureConfig;
   metadata: PdfMetadataConfig;
-  /** JPEG quality 0.30..0.98 */
+  /** JPEG quality 0.20..0.98 */
   quality: number;
-  /** Max long edge in pixels (1400..4096) */
+  /** Max long edge in pixels (1000..4096) */
   maxLongEdge: number;
-  /** Optional target max PDF size in MB (e.g. 2, 5, 10, 50, 250, 1024) */
+  /** Optional user-selected target max PDF size in MB (null = disabled by default, manual 0.3..1024 MB) */
   maxSizeBudgetMb: number | null;
+  /** Dedicated on-device PDF & image compressor controls */
+  compressor: CompressorConfig;
   ocr: OcrConfig;
   encryption: EncryptionConfig;
 }

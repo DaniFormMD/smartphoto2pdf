@@ -10,6 +10,7 @@ import {
   FilePlus2,
   FileText,
   FileUp,
+  Gauge,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -29,15 +30,22 @@ import {
 import { buildZipArchive } from '../lib/miniZip';
 import { runOcrOnImage, terminateOcrWorker } from '../lib/ocrEngine';
 import { inspectExistingPdf, type ExistingPdfInspection } from '../lib/pdfSplitter';
-import { editExistingPdf, mergeExistingPdfs, type MergePdfInput } from '../lib/pdfToolkit';
+import {
+  compressExistingPdf,
+  editExistingPdf,
+  mergeExistingPdfs,
+  type MergePdfInput,
+} from '../lib/pdfToolkit';
+import { COMPRESSOR_PROFILES } from '../lib/presets';
 import { createNotePageFiles } from '../lib/universalConverter';
 import type { PdfConfig, PhotoItem, SignaturePosition } from '../types';
 
-export type ToolsTab = 'merge' | 'edit' | 'sign-note' | 'extract';
+export type ToolsTab = 'compress' | 'merge' | 'edit' | 'sign-note' | 'extract';
 
 interface PdfToolsSheetProps {
   isOpen: boolean;
-  initialTab?: ToolsTab;
+  activeTab: ToolsTab;
+  onChangeTab: (tab: ToolsTab) => void;
   initialPdfFiles?: File[];
   photos: PhotoItem[];
   config: PdfConfig;
@@ -57,7 +65,8 @@ interface DownloadableResult {
 
 export function PdfToolsSheet({
   isOpen,
-  initialTab = 'merge',
+  activeTab,
+  onChangeTab,
   initialPdfFiles,
   photos,
   config,
@@ -67,7 +76,22 @@ export function PdfToolsSheet({
   onClose,
   onNotify,
 }: PdfToolsSheetProps) {
-  const [tab, setTab] = useState<ToolsTab>(initialTab);
+  const tab = activeTab;
+  const setTab = onChangeTab;
+
+  // Compress existing PDF state
+  const [compressPdfBytes, setCompressPdfBytes] = useState<Uint8Array | null>(null);
+  const [compressPdfInfo, setCompressPdfInfo] = useState<ExistingPdfInspection | null>(null);
+  const [compQuality, setCompQuality] = useState<number>(72);
+  const [compMaxEdge, setCompMaxEdge] = useState<number>(1800);
+  const [compScale, setCompScale] = useState<number>(85);
+  const [compGrayscale, setCompGrayscale] = useState<boolean>(false);
+  const [compStripMeta, setCompStripMeta] = useState<boolean>(true);
+  const [compObjectStreams, setCompObjectStreams] = useState<boolean>(true);
+  const [compLimitEnabled, setCompLimitEnabled] = useState<boolean>(false);
+  const [compLimitMb, setCompLimitMb] = useState<string>('5');
+  const [isCompressingPdf, setIsCompressingPdf] = useState<boolean>(false);
+  const [compressProgressMsg, setCompressProgressMsg] = useState<string>('');
 
   // Merge state
   const [mergeList, setMergeList] = useState<MergePdfInput[]>([]);
@@ -98,9 +122,10 @@ export function PdfToolsSheet({
   const [targetImgFormat, setTargetImgFormat] = useState<'jpeg' | 'png' | 'webp'>('jpeg');
   const [isConvertingImgs, setIsConvertingImgs] = useState(false);
 
-  // Shared downloadable output for Merge / Edit / Image Convert
+  // Shared downloadable output for Compress / Merge / Edit / Image Convert
   const [downloadResult, setDownloadResult] = useState<DownloadableResult | null>(null);
   const downloadUrlRef = useRef<string | null>(null);
+  const compressInputRef = useRef<HTMLInputElement | null>(null);
   const mergeInputRef = useRef<HTMLInputElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const consumedInitialRef = useRef<File[] | undefined>(undefined);
@@ -130,7 +155,7 @@ export function PdfToolsSheet({
 
     const ingest = async () => {
       if (initialPdfFiles.length >= 2) {
-        setTab('merge');
+        onChangeTab('merge');
         const loaded: MergePdfInput[] = [];
         for (const f of initialPdfFiles) {
           try {
@@ -149,13 +174,14 @@ export function PdfToolsSheet({
         }
         if (loaded.length > 0) setMergeList((prev) => [...prev, ...loaded]);
       } else {
-        setTab('edit');
         const f = initialPdfFiles[0]!;
         try {
           const bytes = new Uint8Array(await f.arrayBuffer());
           const info = await inspectExistingPdf(bytes, f.name);
           setEditPdfBytes(bytes);
           setEditPdfInfo(info);
+          setCompressPdfBytes(bytes);
+          setCompressPdfInfo(info);
           setDeletedPages([]);
         } catch {
           // Ignore
@@ -163,9 +189,80 @@ export function PdfToolsSheet({
       }
     };
     void ingest();
-  }, [isOpen, initialPdfFiles]);
+  }, [isOpen, initialPdfFiles, onChangeTab]);
 
   if (!isOpen) return null;
+
+  const handleLoadCompressPdf = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const info = await inspectExistingPdf(bytes, file.name);
+      setCompressPdfBytes(bytes);
+      setCompressPdfInfo(info);
+      setResultSafely(null);
+      onNotify('info', `Caricato ${file.name} (${info.pageCount} pag. · ${formatBytes(bytes.byteLength)}).`);
+    } catch {
+      onNotify('error', 'File PDF non valido o non leggibile.');
+    }
+  };
+
+  const handleExecuteCompressPdf = async () => {
+    if (!compressPdfBytes || !compressPdfInfo) return;
+    setIsCompressingPdf(true);
+    setCompressProgressMsg('Analisi immagini e oggetti PDF...');
+    setResultSafely(null);
+    try {
+      const parsedMb = parseFloat(compLimitMb.replace(',', '.'));
+      const budgetMb =
+        compLimitEnabled && Number.isFinite(parsedMb) && parsedMb >= 0.3
+          ? Math.min(1024, parsedMb)
+          : null;
+
+      const out = await compressExistingPdf(
+        compressPdfBytes,
+        {
+          quality: compQuality / 100,
+          maxLongEdge: compMaxEdge,
+          imageScalePercent: compScale,
+          convertToGrayscale: compGrayscale,
+          stripMetadata: compStripMeta,
+          compressObjectStreams: compObjectStreams,
+          maxSizeBudgetMb: budgetMb,
+          outputTitle: `${compressPdfInfo.fileName.replace(/\.pdf$/i, '')}_compresso`,
+        },
+        {
+          onProgress: (_pct, msg) => setCompressProgressMsg(msg),
+        },
+      );
+
+      const copy = new Uint8Array(out.bytes.byteLength);
+      copy.set(out.bytes);
+      const url = createTrackedObjectUrl(new Blob([copy], { type: 'application/pdf' }));
+      const deltaText =
+        out.savedPercent > 0
+          ? `-${out.savedPercent}% (${formatBytes(out.originalSizeBytes)} → ${formatBytes(out.compressedSizeBytes)})`
+          : `${formatBytes(out.compressedSizeBytes)} (già ottimizzato)`;
+      setResultSafely({
+        url,
+        fileName: out.fileName,
+        sizeBytes: out.compressedSizeBytes,
+        summary: `${deltaText} · ${out.imagesRecompressed} imm. ricompresse`,
+      });
+      onNotify(
+        'success',
+        out.savedPercent > 0
+          ? `PDF compresso del ${out.savedPercent}% (${formatBytes(out.compressedSizeBytes)}).`
+          : `PDF salvato (${formatBytes(out.compressedSizeBytes)}).`,
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Errore durante la compressione PDF.');
+    } finally {
+      setIsCompressingPdf(false);
+      setCompressProgressMsg('');
+    }
+  };
 
   const handleAddMergePdfs = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -450,30 +547,30 @@ export function PdfToolsSheet({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[90dvh] rounded-t-xl flex flex-col overflow-hidden">
+      <div className="surface-sheet animate-sheet-up w-full max-w-2xl max-h-[90dvh] rounded-t-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 pt-2.5 pb-2 border-b" style={{ borderColor: 'var(--border-hairline)' }}>
+        <div className="px-4 pt-3 pb-3 border-b" style={{ borderColor: 'var(--border-hairline)' }}>
           <div
-            className="w-10 h-1 mx-auto mb-2.5"
+            className="w-10 h-1 rounded-full mx-auto mb-3"
             style={{ backgroundColor: 'var(--border-strong)' }}
             aria-hidden="true"
           />
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="font-editorial text-[19px] font-bold flex items-center gap-2">
+              <h2 className="font-editorial text-[20px] font-bold flex items-center gap-2 leading-tight">
                 <Wrench className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                Strumenti Studio PDF MST
+                Strumenti Studio PDF
               </h2>
-              <p className="font-mono-index text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                UNISCI · MODIFICA · FIRMA · COPERTINA · NOTE · ESTRAI TESTO · CONVERTI
+              <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                Comprimi, unisci, modifica, firma, crea note ed estrai testo
               </p>
             </div>
             <button
               id="btn-tools-close"
               type="button"
               onClick={onClose}
-              className="min-w-[44px] min-h-[44px] rounded-md flex items-center justify-center cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
+              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center cursor-pointer"
+              style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
               aria-label="Chiudi Strumenti"
             >
               <X className="w-5 h-5" />
@@ -481,17 +578,21 @@ export function PdfToolsSheet({
           </div>
 
           <div
-            className="grid grid-cols-4 border rounded-md overflow-hidden mt-2.5"
-            style={{ borderColor: 'var(--border-strong)' }}
+            className="grid grid-cols-5 gap-1 p-1 rounded-xl border mt-3"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-hairline)',
+            }}
           >
             {(
               [
+                { id: 'compress', label: 'Comprimi', icon: Gauge },
                 { id: 'merge', label: 'Unisci', icon: Layers },
                 { id: 'edit', label: 'Modifica', icon: FileText },
                 { id: 'sign-note', label: 'Firma/Note', icon: PenTool },
                 { id: 'extract', label: 'Estrai', icon: ImageIcon },
               ] as const
-            ).map((item, idx) => {
+            ).map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
               return (
@@ -503,11 +604,10 @@ export function PdfToolsSheet({
                     setTab(item.id);
                     setResultSafely(null);
                   }}
-                  className="min-h-[44px] px-1.5 text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  className="min-h-[44px] px-1 rounded-lg text-[10.5px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors"
                   style={{
-                    backgroundColor: active ? 'var(--ink-btn)' : 'var(--bg-canvas)',
+                    backgroundColor: active ? 'var(--ink-btn)' : 'transparent',
                     color: active ? 'var(--ink-btn-text)' : 'var(--text-secondary)',
-                    borderLeft: idx > 0 ? '1px solid var(--border-hairline)' : 'none',
                   }}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -524,7 +624,7 @@ export function PdfToolsSheet({
           {downloadResult && (
             <div
               id="tools-download-banner"
-              className="p-3 rounded-md border flex items-center justify-between gap-2 flex-wrap"
+              className="p-3.5 rounded-xl border flex items-center justify-between gap-2 flex-wrap"
               style={{
                 backgroundColor: 'var(--success-soft)',
                 borderColor: 'var(--success)',
@@ -542,12 +642,217 @@ export function PdfToolsSheet({
                 id="btn-tools-download-output"
                 href={downloadResult.url}
                 download={downloadResult.fileName}
-                className="min-h-[42px] px-3.5 rounded-md font-bold text-[13px] inline-flex items-center gap-1.5 no-underline shrink-0"
+                className="min-h-[42px] px-3.5 rounded-xl font-bold text-[13px] inline-flex items-center gap-1.5 no-underline shrink-0"
                 style={{ backgroundColor: 'var(--accent)', color: '#FAF8F4' }}
               >
                 <Download className="w-4 h-4" />
                 Scarica
               </a>
+            </div>
+          )}
+
+          {/* TAB 0: COMPRESS EXISTING PDF */}
+          {tab === 'compress' && (
+            <div className="space-y-3.5">
+              <input
+                ref={compressInputRef}
+                id="input-compress-pdf"
+                type="file"
+                accept="application/pdf,.pdf"
+                className="sr-only"
+                onChange={(e) => {
+                  void handleLoadCompressPdf(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+
+              <div
+                className="p-3.5 rounded-xl border flex items-center justify-between gap-2"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-semibold truncate">
+                    {compressPdfInfo ? compressPdfInfo.fileName : 'Comprimi un PDF esistente'}
+                  </p>
+                  <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                    {compressPdfInfo
+                      ? `${compressPdfInfo.pageCount} pag. · ${formatBytes(compressPdfInfo.sizeBytes)}`
+                      : 'Riduce il peso delle immagini interne mantenendo il testo selezionabile'}
+                  </p>
+                </div>
+                <button
+                  id="btn-load-compress-pdf"
+                  type="button"
+                  onClick={() => compressInputRef.current?.click()}
+                  className="min-h-[42px] px-3.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  style={{ backgroundColor: 'var(--ink-btn)', color: 'var(--ink-btn-text)' }}
+                >
+                  <FileUp className="w-4 h-4" />
+                  {compressPdfInfo ? 'Cambia PDF' : 'Scegli PDF'}
+                </button>
+              </div>
+
+              {/* Quick Profiles */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {COMPRESSOR_PROFILES.map((prof) => (
+                  <button
+                    key={`tool-comp-${prof.id}`}
+                    type="button"
+                    onClick={() => {
+                      setCompQuality(Math.round(prof.quality * 100));
+                      setCompMaxEdge(prof.maxLongEdge);
+                      setCompScale(prof.imageScalePercent);
+                      setCompGrayscale(prof.convertToGrayscale);
+                      setCompStripMeta(prof.stripMetadata);
+                      setCompObjectStreams(prof.compressObjectStreams);
+                    }}
+                    className="min-h-[48px] px-2.5 py-1.5 rounded-xl border text-left cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-hairline)',
+                    }}
+                  >
+                    <p className="text-[12px] font-bold leading-tight">{prof.label}</p>
+                    <p className="text-[10.5px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+                      {prof.hint}
+                    </p>
+                  </button>
+                ))}
+              </div>
+
+              {/* Manual Sliders */}
+              <div
+                className="p-3.5 rounded-xl border space-y-3"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
+                <div>
+                  <div className="flex justify-between text-[12.5px] font-semibold mb-1">
+                    <label htmlFor="slider-tool-comp-quality">Qualità immagini JPEG</label>
+                    <span className="font-mono-index">{compQuality}%</span>
+                  </div>
+                  <input
+                    id="slider-tool-comp-quality"
+                    type="range"
+                    min={20}
+                    max={95}
+                    value={compQuality}
+                    onChange={(e) => setCompQuality(Number(e.target.value))}
+                    className="touch-slider"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[12.5px] font-semibold mb-1">
+                    <label htmlFor="slider-tool-comp-scale">Scala immagini</label>
+                    <span className="font-mono-index">{compScale}% · max {compMaxEdge} px</span>
+                  </div>
+                  <input
+                    id="slider-tool-comp-scale"
+                    type="range"
+                    min={40}
+                    max={100}
+                    step={5}
+                    value={compScale}
+                    onChange={(e) => setCompScale(Number(e.target.value))}
+                    className="touch-slider"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap pt-1">
+                  <label className="min-h-[38px] px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-2 cursor-pointer" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
+                    <input
+                      type="checkbox"
+                      checked={compGrayscale}
+                      onChange={(e) => setCompGrayscale(e.target.checked)}
+                      className="w-4 h-4 accent-[#9A3224]"
+                    />
+                    Scala di grigi
+                  </label>
+                  <label className="min-h-[38px] px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-2 cursor-pointer" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
+                    <input
+                      type="checkbox"
+                      checked={compStripMeta}
+                      onChange={(e) => setCompStripMeta(e.target.checked)}
+                      className="w-4 h-4 accent-[#9A3224]"
+                    />
+                    Rimuovi metadati
+                  </label>
+                  <label className="min-h-[38px] px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-2 cursor-pointer" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
+                    <input
+                      type="checkbox"
+                      checked={compObjectStreams}
+                      onChange={(e) => setCompObjectStreams(e.target.checked)}
+                      className="w-4 h-4 accent-[#9A3224]"
+                    />
+                    Object Streams
+                  </label>
+                </div>
+
+                {/* Optional manual MB budget */}
+                <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-hairline)' }}>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-[12.5px] font-semibold">
+                      Imposta limite peso manuale (opzionale)
+                    </span>
+                    <input
+                      id="toggle-tool-comp-limit"
+                      type="checkbox"
+                      checked={compLimitEnabled}
+                      onChange={(e) => setCompLimitEnabled(e.target.checked)}
+                      className="w-5 h-5 accent-[#9A3224]"
+                    />
+                  </label>
+                  {compLimitEnabled && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="input-compress-pdf-budget-mb"
+                        type="number"
+                        inputMode="decimal"
+                        min={0.3}
+                        max={1024}
+                        step={0.5}
+                        value={compLimitMb}
+                        onChange={(e) => setCompLimitMb(e.target.value)}
+                        className="w-28 min-h-[42px] px-3 rounded-xl border font-mono-index text-[14px] font-bold"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--accent)',
+                        }}
+                      />
+                      <span className="font-mono-index text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                        MB massimi
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <button
+                id="btn-execute-compress-pdf"
+                type="button"
+                disabled={!compressPdfBytes || isCompressingPdf}
+                onClick={() => void handleExecuteCompressPdf()}
+                className="w-full min-h-[48px] px-4 rounded-xl font-bold text-[14px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45"
+                style={{ backgroundColor: 'var(--accent)', color: '#FAF8F4' }}
+              >
+                {isCompressingPdf ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    {compressProgressMsg || 'Compressione in corso...'}
+                  </>
+                ) : (
+                  <>
+                    <Gauge className="w-4 h-4" />
+                    Comprimi PDF
+                  </>
+                )}
+              </button>
             </div>
           )}
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Info, Loader2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Gauge, Info, Loader2, SlidersHorizontal } from 'lucide-react';
 import { BottomActionBar } from './components/BottomActionBar';
 import { CommandPromptBar } from './components/CommandPromptBar';
 import { CropEditorModal } from './components/CropEditorModal';
@@ -10,7 +10,7 @@ import { PdfToolsSheet, type ToolsTab } from './components/PdfToolsSheet';
 import { PhotoGrid } from './components/PhotoGrid';
 import { PresetStrip } from './components/PresetStrip';
 import { PreviewSheet } from './components/PreviewSheet';
-import { SettingsSheet } from './components/SettingsSheet';
+import { SettingsSheet, type SettingsTab } from './components/SettingsSheet';
 import { SignatureModal } from './components/SignatureModal';
 import { SplitPdfSheet } from './components/SplitPdfSheet';
 import {
@@ -21,7 +21,11 @@ import {
 } from './lib/imagePipeline';
 import { formatBytes, revokeAllTrackedObjectUrls } from './lib/memoryGuard';
 import { parseNaturalPdfCommand } from './lib/nlCommandEngine';
-import { estimatePdfSizeBytes, generateSmartPdf } from './lib/pdfEngine';
+import {
+  estimateBaselinePdfSizeBytes,
+  estimatePdfSizeBytes,
+  generateSmartPdf,
+} from './lib/pdfEngine';
 import { validatePdfPassword } from './lib/pdfEncryption';
 import { createDefaultPdfConfig, getPresetById, type PresetDefinition } from './lib/presets';
 import {
@@ -67,10 +71,11 @@ export function App() {
 
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('layout');
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isSplitOpen, setIsSplitOpen] = useState(false);
   const [isToolsOpen, setIsToolsOpen] = useState(false);
-  const [toolsInitialTab, setToolsInitialTab] = useState<ToolsTab>('merge');
+  const [toolsTab, setToolsTab] = useState<ToolsTab>('compress');
   const [routedPdfFiles, setRoutedPdfFiles] = useState<File[]>([]);
   const [isSignatureOpen, setIsSignatureOpen] = useState(false);
 
@@ -191,7 +196,7 @@ export function App() {
 
       if (pdfFiles.length > 0) {
         setRoutedPdfFiles(pdfFiles);
-        setToolsInitialTab(pdfFiles.length >= 2 ? 'merge' : 'edit');
+        setToolsTab(pdfFiles.length >= 2 ? 'merge' : 'edit');
         setIsToolsOpen(true);
         showToast(
           'info',
@@ -527,6 +532,16 @@ export function App() {
     [photos, config],
   );
 
+  const baselineSizeBytes = useMemo(
+    () => estimateBaselinePdfSizeBytes(photos),
+    [photos],
+  );
+
+  const openSettingsAt = (tab: SettingsTab) => {
+    setSettingsTab(tab);
+    setIsSettingsOpen(true);
+  };
+
   return (
     <div className="min-h-dvh flex flex-col">
       <HeaderBar
@@ -546,7 +561,7 @@ export function App() {
           <div
             role="status"
             aria-live="polite"
-            className="px-3.5 py-2.5 rounded-md border text-[13px] font-medium flex items-center gap-2.5"
+            className="px-3.5 py-2.5 rounded-xl border text-[13px] font-medium flex items-center gap-2.5"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor:
@@ -576,7 +591,7 @@ export function App() {
 
         {isImporting && (
           <div
-            className="surface-card px-3.5 py-2.5 rounded-md flex items-center gap-2.5 font-mono-index text-[12px]"
+            className="surface-card px-3.5 py-2.5 rounded-xl flex items-center gap-2.5 text-[12.5px] font-medium"
             role="status"
           >
             <Loader2
@@ -587,105 +602,167 @@ export function App() {
           </div>
         )}
 
-        {/* Free-text natural-language PDF instruction bar */}
-        <CommandPromptBar
-          lastAppliedLabels={lastCommandLabels}
-          canUndoCommand={previousConfigSnapshot !== null}
-          onRunCommand={handleRunNaturalCommand}
-          onUndoCommand={handleUndoNaturalCommand}
-        />
-
-        <PresetStrip activePreset={config.preset} onSelectPreset={handleSelectPreset} />
-
-        {/* Quiet archival configuration ledger */}
-        {photos.length > 0 && (
-          <div
-            className="flex items-center gap-2 flex-wrap font-mono-index text-[10px] uppercase tracking-wider px-2.5 py-1.5 rounded-sm border"
-            style={{
-              borderColor: 'var(--border-hairline)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span>
-              {config.format === 'fit' ? 'ADATTA' : config.format.toUpperCase()} ·{' '}
-              {config.format === 'fit' ? '1/PAG' : `${config.photosPerPage}/PAG`}
-            </span>
-            <span>·</span>
-            <span>
-              {config.imageFit === 'fill'
-                ? 'SENZA BORDI'
-                : config.imageFit === 'smart'
-                  ? 'ANTI-BORDI'
-                  : 'INTERA'}
-            </span>
-            <span>·</span>
-            <span>MARG. {config.marginMm}MM</span>
-            {config.maxSizeBudgetMb && (
-              <>
-                <span>·</span>
-                <span style={{ color: 'var(--accent)' }}>
-                  LIMITE {config.maxSizeBudgetMb >= 1024 ? '1 GB' : `${config.maxSizeBudgetMb} MB`}
-                </span>
-              </>
-            )}
-            {config.coverPage.enabled && (
-              <>
-                <span>·</span>
-                <span style={{ color: 'var(--accent)' }}>COPERTINA</span>
-              </>
-            )}
-            {config.signature.enabled && config.signature.pngDataUrl && (
-              <>
-                <span>·</span>
-                <span style={{ color: 'var(--success)' }}>FIRMA</span>
-              </>
-            )}
-            {config.ocr.enabled && (
-              <>
-                <span>·</span>
-                <span style={{ color: 'var(--success)' }}>OCR</span>
-              </>
-            )}
-          </div>
-        )}
-
         {photos.length === 0 ? (
-          <EmptyState
-            onOpenCamera={() => cameraInputRef.current?.click()}
-            onOpenGallery={() => galleryInputRef.current?.click()}
-            onOpenSplitter={() => setIsSplitOpen(true)}
-            onOpenTools={() => {
-              setToolsInitialTab('merge');
-              setIsToolsOpen(true);
-            }}
-          />
+          <>
+            <EmptyState
+              onOpenCamera={() => cameraInputRef.current?.click()}
+              onOpenGallery={() => galleryInputRef.current?.click()}
+              onOpenSplitter={() => setIsSplitOpen(true)}
+              onOpenCompressPdf={() => {
+                setToolsTab('compress');
+                setIsToolsOpen(true);
+              }}
+              onOpenMergePdf={() => {
+                setToolsTab('merge');
+                setIsToolsOpen(true);
+              }}
+              onOpenTools={() => {
+                setToolsTab('sign-note');
+                setIsToolsOpen(true);
+              }}
+            />
+
+            <CommandPromptBar
+              lastAppliedLabels={lastCommandLabels}
+              canUndoCommand={previousConfigSnapshot !== null}
+              onRunCommand={handleRunNaturalCommand}
+              onUndoCommand={handleUndoNaturalCommand}
+            />
+
+            <PresetStrip activePreset={config.preset} onSelectPreset={handleSelectPreset} />
+          </>
         ) : (
-          <PhotoGrid
-            photos={photos}
-            chapters={activeChapters}
-            isAnalyzingOrder={isAnalyzingOrder}
-            analysisStatus={analysisStatus}
-            canUndoOrder={previousOrderIds !== null}
-            onReorder={handleReorderManual}
-            onAutoOrder={handleAutoOrder}
-            onUndoOrder={handleUndoOrder}
-            onOpenSplitter={() => setIsSplitOpen(true)}
-            onEdit={(photo) => setEditingPhotoId(photo.id)}
-            onRotate={handleRotatePhoto}
-            onRemove={handleRemovePhoto}
-          />
+          <>
+            <CommandPromptBar
+              lastAppliedLabels={lastCommandLabels}
+              canUndoCommand={previousConfigSnapshot !== null}
+              onRunCommand={handleRunNaturalCommand}
+              onUndoCommand={handleUndoNaturalCommand}
+            />
+
+            <PresetStrip activePreset={config.preset} onSelectPreset={handleSelectPreset} />
+
+            {/* Interactive quick-shortcut pills (1-tap jump to Page / Compressor / OCR / Branding) */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                id="btn-quick-layout"
+                type="button"
+                onClick={() => openSettingsAt('layout')}
+                className="min-h-[34px] px-3 rounded-full text-[11.5px] font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <SlidersHorizontal className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />
+                {config.format === 'fit' ? 'Adatta' : config.format.toUpperCase()} ·{' '}
+                {config.imageFit === 'fill'
+                  ? 'Zero bordi'
+                  : config.imageFit === 'smart'
+                    ? 'Anti-Bordi'
+                    : 'Intera'}{' '}
+                · {config.marginMm} mm
+              </button>
+
+              <button
+                id="btn-quick-compressor"
+                type="button"
+                onClick={() => openSettingsAt('quality')}
+                className="min-h-[34px] px-3 rounded-full text-[11.5px] font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: config.maxSizeBudgetMb ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: config.maxSizeBudgetMb ? 'var(--accent)' : 'var(--border-hairline)',
+                  color: config.maxSizeBudgetMb ? 'var(--accent)' : 'var(--text-primary)',
+                }}
+              >
+                <Gauge className="w-3.5 h-3.5" />
+                {config.maxSizeBudgetMb
+                  ? `Limite: ${config.maxSizeBudgetMb >= 1024 ? '1 GB' : `${config.maxSizeBudgetMb} MB`}`
+                  : `Compressore: ${Math.round(config.quality * 100)}%`}
+                {config.compressor.convertToGrayscale ? ' · Grigi' : ''}
+              </button>
+
+              {config.coverPage.enabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsTab('sign-note');
+                    setIsToolsOpen(true);
+                  }}
+                  className="min-h-[34px] px-3 rounded-full text-[11.5px] font-semibold border cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--accent-soft)',
+                    borderColor: 'var(--accent)',
+                    color: 'var(--accent)',
+                  }}
+                >
+                  Copertina
+                </button>
+              )}
+
+              {config.signature.enabled && config.signature.pngDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsTab('sign-note');
+                    setIsToolsOpen(true);
+                  }}
+                  className="min-h-[34px] px-3 rounded-full text-[11.5px] font-semibold border cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--success-soft)',
+                    borderColor: 'var(--success)',
+                    color: 'var(--success)',
+                  }}
+                >
+                  Firma attiva
+                </button>
+              )}
+
+              {config.ocr.enabled && (
+                <button
+                  type="button"
+                  onClick={() => openSettingsAt('ocr')}
+                  className="min-h-[34px] px-3 rounded-full text-[11.5px] font-semibold border cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--success-soft)',
+                    borderColor: 'var(--success)',
+                    color: 'var(--success)',
+                  }}
+                >
+                  OCR {config.ocr.language.toUpperCase()}
+                </button>
+              )}
+            </div>
+
+            <PhotoGrid
+              photos={photos}
+              chapters={activeChapters}
+              isAnalyzingOrder={isAnalyzingOrder}
+              analysisStatus={analysisStatus}
+              canUndoOrder={previousOrderIds !== null}
+              onReorder={handleReorderManual}
+              onAutoOrder={handleAutoOrder}
+              onUndoOrder={handleUndoOrder}
+              onOpenSplitter={() => setIsSplitOpen(true)}
+              onEdit={(photo) => setEditingPhotoId(photo.id)}
+              onRotate={handleRotatePhoto}
+              onRemove={handleRemovePhoto}
+            />
+          </>
         )}
       </main>
 
       <BottomActionBar
         photoCount={photos.length}
         isImporting={isImporting}
+        hasCustomBadge={config.maxSizeBudgetMb !== null || config.encryption.enabled}
         exportProgress={exportProgress}
         onCameraFiles={handleImportFiles}
         onGalleryFiles={handleImportFiles}
         onOpenSplitter={() => setIsSplitOpen(true)}
         onOpenTools={() => {
-          setToolsInitialTab(photos.length > 0 ? 'sign-note' : 'merge');
+          setToolsTab(photos.length > 0 ? 'sign-note' : 'compress');
           setIsToolsOpen(true);
         }}
         onOpenSettings={() => setIsSettingsOpen(true)}
@@ -705,7 +782,12 @@ export function App() {
 
       <SettingsSheet
         isOpen={isSettingsOpen}
+        activeTab={settingsTab}
+        onChangeTab={setSettingsTab}
         config={config}
+        photoCount={photos.length}
+        estimatedSizeBytes={estimatedSizeBytes}
+        baselineSizeBytes={baselineSizeBytes}
         onChangeConfig={setConfig}
         onApplyFilterToAll={handleApplyFilterToAll}
         onClose={() => setIsSettingsOpen(false)}
@@ -730,7 +812,8 @@ export function App() {
 
       <PdfToolsSheet
         isOpen={isToolsOpen}
-        initialTab={toolsInitialTab}
+        activeTab={toolsTab}
+        onChangeTab={setToolsTab}
         initialPdfFiles={routedPdfFiles}
         photos={photos}
         config={config}

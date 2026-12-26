@@ -290,10 +290,12 @@ async function createPdfRenderContext(
   const author = sanitizeWinAnsi(config.metadata.author.trim());
   pdfDoc.setTitle(title);
   if (author) pdfDoc.setAuthor(author);
-  pdfDoc.setCreator('PDF MST');
-  pdfDoc.setProducer('PDF MST (On-Device pdf-lib)');
-  pdfDoc.setCreationDate(now);
-  pdfDoc.setModificationDate(now);
+  if (!config.compressor?.stripMetadata) {
+    pdfDoc.setCreator('PDF MST');
+    pdfDoc.setProducer('PDF MST (On-Device pdf-lib)');
+    pdfDoc.setCreationDate(now);
+    pdfDoc.setModificationDate(now);
+  }
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -797,7 +799,16 @@ export async function generateSmartPdf(
       ? Math.min(MAX_PDF_CAPACITY_BYTES, Math.floor(config.maxSizeBudgetMb * 1024 * 1024))
       : null;
 
-  let currentQuality = clamp(config.quality, 0.3, 0.98);
+  const compressor = config.compressor ?? {
+    profile: 'balanced',
+    imageScalePercent: 100,
+    convertToGrayscale: false,
+    stripMetadata: true,
+    compressObjectStreams: true,
+  };
+  const baseScaleFactor = clamp(compressor.imageScalePercent, 40, 100) / 100;
+
+  let currentQuality = clamp(config.quality, 0.2, 0.98);
   let currentScale = 1.0;
   const ocrCache = new Map<string, OcrPageResult | null>();
 
@@ -815,7 +826,7 @@ export async function generateSmartPdf(
     runOcrThisPass: boolean,
   ): Promise<{ bytes: Uint8Array; pageCount: number }> => {
     const ctx = await createPdfRenderContext(totalContentPages, config, now);
-    const targetLongEdge = Math.max(480, Math.round(config.maxLongEdge * scale));
+    const targetLongEdge = Math.max(420, Math.round(config.maxLongEdge * baseScaleFactor * scale));
     let processedPhotos = 0;
     let totalEmbeddedBytes = 0;
     let ocrFailed = false;
@@ -833,7 +844,7 @@ export async function generateSmartPdf(
             total: photos.length,
             message:
               stage === 'compressing'
-                ? `Ottimizzazione peso (${Math.round(quality * 100)}%) · foglio ${processedPhotos}/${photos.length}`
+                ? `Compressione (${Math.round(quality * 100)}%) · foglio ${processedPhotos}/${photos.length}`
                 : `Elaborazione pagina ${pIdx + 1}/${totalContentPages} · foglio ${processedPhotos}/${photos.length}`,
             percent:
               stage === 'compressing'
@@ -845,6 +856,7 @@ export async function generateSmartPdf(
             maxLongEdge: targetLongEdge,
             quality,
             backgroundColor: config.backgroundColor,
+            forceGrayscale: compressor.convertToGrayscale,
           });
 
           let ocrRes = ocrCache.get(photo.id) ?? photo.ocrResult ?? null;
@@ -933,7 +945,9 @@ export async function generateSmartPdf(
     });
 
     const bytes = await ctx.pdfDoc.save({
-      useObjectStreams: totalEmbeddedBytes < STREAMING_FAST_SAVE_THRESHOLD_BYTES,
+      useObjectStreams:
+        compressor.compressObjectStreams &&
+        totalEmbeddedBytes < STREAMING_FAST_SAVE_THRESHOLD_BYTES,
     });
     return { bytes, pageCount: ctx.totalPages };
   };
@@ -950,21 +964,21 @@ export async function generateSmartPdf(
     iterations++;
     const ratio = (budgetBytes * 0.92) / built.bytes.byteLength;
 
-    if (currentQuality > 0.42 && ratio > 0.45) {
+    if (currentQuality > 0.36 && ratio > 0.45) {
       currentQuality = clamp(
         Number((currentQuality * Math.max(0.65, Math.min(0.88, ratio + 0.1))).toFixed(2)),
-        0.3,
+        0.22,
         0.95,
       );
     } else {
-      currentQuality = clamp(Number((currentQuality - 0.1).toFixed(2)), 0.28, 0.95);
+      currentQuality = clamp(Number((currentQuality - 0.1).toFixed(2)), 0.22, 0.95);
       const scaleStep = clamp(Math.sqrt(ratio), 0.55, 0.85);
-      currentScale = clamp(Number((currentScale * scaleStep).toFixed(2)), 0.25, 1.0);
+      currentScale = clamp(Number((currentScale * scaleStep).toFixed(2)), 0.22, 1.0);
     }
 
     built = await runStreamingBuildPass(currentQuality, currentScale, 'compressing', false);
 
-    if (currentQuality <= 0.28 && currentScale <= 0.25) {
+    if (currentQuality <= 0.22 && currentScale <= 0.22) {
       break;
     }
   }
@@ -1000,7 +1014,7 @@ export async function generateSmartPdf(
     pageCount: built.pageCount,
     sizeBytes: finalBytes.byteLength,
     appliedQuality: currentQuality,
-    appliedScale: currentScale,
+    appliedScale: Number((baseScaleFactor * currentScale).toFixed(2)),
     compressionIterations: iterations,
     budgetMet: budgetBytes === null ? true : finalBytes.byteLength <= budgetBytes,
     encrypted,
@@ -1010,27 +1024,59 @@ export async function generateSmartPdf(
 }
 
 /**
+ * Baseline uncompressed (high-quality 95% / 100% scale) estimated PDF weight
+ * so the Compressor panel can display live estimated savings percentage.
+ */
+export function estimateBaselinePdfSizeBytes(photos: readonly PhotoItem[]): number {
+  if (photos.length === 0) return 0;
+  let total = 4_800 + photos.length * 1_600;
+  const highQualityFactor = 0.045 + Math.pow(0.95, 2.2) * 0.26;
+  for (const photo of photos) {
+    const dims = getEffectivePhotoDimensions(photo);
+    const scale = Math.min(1, 3200 / Math.max(1, dims.width, dims.height));
+    total += dims.width * scale * (dims.height * scale) * highQualityFactor;
+  }
+  return Math.round(total);
+}
+
+/**
  * Fast synchronous output PDF size estimator for live UI telemetry (supports up to 1 GB).
  */
 export function estimatePdfSizeBytes(photos: readonly PhotoItem[], config: PdfConfig): number {
   if (photos.length === 0) return 0;
 
+  const comp = config.compressor ?? {
+    profile: 'balanced',
+    imageScalePercent: 100,
+    convertToGrayscale: false,
+    stripMetadata: true,
+    compressObjectStreams: true,
+  };
+  const scaleFactor = clamp(comp.imageScalePercent, 40, 100) / 100;
+  const effectiveLongEdge = Math.max(420, Math.round(config.maxLongEdge * scaleFactor));
+
   let estimatedImagesBytes = 0;
-  const qualityFactor = 0.045 + Math.pow(clamp(config.quality, 0.3, 0.98), 2.2) * 0.26;
+  const qualityFactor = 0.032 + Math.pow(clamp(config.quality, 0.2, 0.98), 2.2) * 0.26;
 
   for (const photo of photos) {
     const dims = getEffectivePhotoDimensions(photo);
-    const scale = Math.min(1, config.maxLongEdge / Math.max(1, dims.width, dims.height));
+    const scale = Math.min(1, effectiveLongEdge / Math.max(1, dims.width, dims.height));
     const px = dims.width * scale * (dims.height * scale);
-    const filterFactor = photo.filter === 'bw' ? 0.55 : photo.filter === 'document' ? 0.78 : 1.0;
+    const filterFactor =
+      comp.convertToGrayscale || photo.filter === 'bw'
+        ? 0.58
+        : photo.filter === 'document'
+          ? 0.78
+          : 1.0;
     estimatedImagesBytes += px * qualityFactor * filterFactor;
   }
 
+  const streamFactor = comp.compressObjectStreams ? 0.95 : 1.0;
   const overheadBytes =
-    4_800 +
-    Math.ceil(photos.length / config.photosPerPage) * 1_600 +
+    (comp.stripMetadata ? 3_400 : 5_200) +
+    Math.ceil(photos.length / config.photosPerPage) * 1_500 +
     (config.coverPage?.enabled ? 3_500 : 0);
-  const rawEstimate = Math.round(estimatedImagesBytes + overheadBytes);
+  const rawEstimate = Math.round(estimatedImagesBytes * streamFactor + overheadBytes);
 
   if (config.maxSizeBudgetMb !== null && config.maxSizeBudgetMb > 0) {
     const budgetBytes = Math.floor(config.maxSizeBudgetMb * 1024 * 1024);
