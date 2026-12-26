@@ -163,6 +163,127 @@ describe('Deep Book Analysis & Conversational Split PDF Chat', () => {
     expect(topicRes.segments![0]!.startPage).toBe(6);
     expect(topicRes.segments![0]!.endPage).toBe(10);
   });
+
+  it('detects standalone giant chapter numerals ("1", "2", "3"), kerning-split words, and unpunctuated headings + answers comprehension questions in chat', async () => {
+    const doc = await PDFDocument.create();
+    const fBold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const fReg = await doc.embedFont(StandardFonts.Helvetica);
+
+    // Page 1: Cover
+    const p1 = doc.addPage([595.28, 841.89]);
+    p1.drawText('Romanzo di Prova', { x: 80, y: 500, size: 28, font: fBold });
+
+    // Pages 2..4: Standalone huge "1" + title on next line (Italian novel/textbook style)
+    const p2 = doc.addPage([595.28, 841.89]);
+    p2.drawText('1', { x: 280, y: 740, size: 32, font: fBold });
+    p2.drawText('LA PARTENZA', { x: 200, y: 700, size: 18, font: fBold });
+    p2.drawText('Il treno lascio la stazione di Milano alle prime luci del mattino.', { x: 50, y: 640, size: 11, font: fReg });
+    const p3 = doc.addPage([595.28, 841.89]);
+    p3.drawText('Durante il viaggio attraverso la pianura padana nevicava leggermente.', { x: 50, y: 740, size: 11, font: fReg });
+    const p4 = doc.addPage([595.28, 841.89]);
+    p4.drawText('Arrivarono al confine prima del tramonto senza intoppi.', { x: 50, y: 740, size: 11, font: fReg });
+
+    // Pages 5..7: Standalone huge "2" + title on next line
+    const p5 = doc.addPage([595.28, 841.89]);
+    p5.drawText('2', { x: 280, y: 740, size: 32, font: fBold });
+    p5.drawText('IL RITORNO', { x: 210, y: 700, size: 18, font: fBold });
+    p5.drawText('Dopo mesi trascorsi in montagna decisero di tornare a casa.', { x: 50, y: 640, size: 11, font: fReg });
+    const p6 = doc.addPage([595.28, 841.89]);
+    p6.drawText('Le lettere accumulate sul tavolo raccontavano tutto quello che era successo.', { x: 50, y: 740, size: 11, font: fReg });
+    const p7 = doc.addPage([595.28, 841.89]);
+    p7.drawText('La primavera aveva finalmente trasformato i giardini della citta.', { x: 50, y: 740, size: 11, font: fReg });
+
+    // Pages 8..9: Standalone huge "3" + title on next line
+    const p8 = doc.addPage([595.28, 841.89]);
+    p8.drawText('3', { x: 280, y: 740, size: 32, font: fBold });
+    p8.drawText('EPILOGO FINALE', { x: 195, y: 700, size: 18, font: fBold });
+    p8.drawText('Tutto si concluse serenamente con una nuova prospettiva.', { x: 50, y: 640, size: 11, font: fReg });
+    const p9 = doc.addPage([595.28, 841.89]);
+    p9.drawText('Fine del racconto.', { x: 50, y: 740, size: 11, font: fReg });
+
+    const bytes = await doc.save();
+    const info = await inspectExistingPdf(bytes, 'Romanzo_Numerato.pdf');
+
+    expect(info.bookAnalysis?.detectionMethod).toBe('headings');
+    // Cover (1) + Cap 1 (2-4) + Cap 2 (5-7) + Cap 3 (8-9) = 4 segments
+    expect(info.suggestedChapters.length).toBe(4);
+    expect(info.suggestedChapters[1]!.chapterNumber).toBe(1);
+    expect(info.suggestedChapters[1]!.startPage).toBe(2);
+    expect(info.suggestedChapters[1]!.endPage).toBe(4);
+    expect(info.suggestedChapters[2]!.chapterNumber).toBe(2);
+    expect(info.suggestedChapters[2]!.startPage).toBe(5);
+    expect(info.suggestedChapters[2]!.endPage).toBe(7);
+
+    // Chat comprehension: ask what Chapter 2 is about & read page 2
+    const aboutCap2 = processSplitChatMessage('Di cosa parla il Capitolo 2?', {
+      fileName: info.fileName,
+      totalPages: info.pageCount,
+      detectedChapters: info.suggestedChapters,
+      currentSelection: info.suggestedChapters,
+      bookAnalysis: info.bookAnalysis,
+    });
+    expect(aboutCap2.reply).toContain('IL RITORNO');
+    expect(aboutCap2.reply).toContain('pag. 5–7');
+
+    const readPg2 = processSplitChatMessage('Leggi pagina 2', {
+      fileName: info.fileName,
+      totalPages: info.pageCount,
+      detectedChapters: info.suggestedChapters,
+      currentSelection: info.suggestedChapters,
+      bookAnalysis: info.bookAnalysis,
+    });
+    expect(readPg2.reply).toContain('stazione di Milano');
+  });
+
+  it('reconstructs chapters from a back-of-book Italian Indice with column gaps and kerning-split text', async () => {
+    const doc = await PDFDocument.create();
+    const fBold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const fReg = await doc.embedFont(StandardFonts.Helvetica);
+
+    // Pages 1..2: Front matter (offset = +2)
+    for (let i = 0; i < 2; i++) {
+      const p = doc.addPage([595.28, 841.89]);
+      p.drawText('Edizioni Archivi Italiani', { x: 60, y: 740, size: 12, font: fReg });
+    }
+    // Pages 3..5: Body section 1 (printed page 1..3), with kerning-split spans on page 3!
+    const b1 = doc.addPage([595.28, 841.89]);
+    b1.drawText('Orig', { x: 60, y: 750, size: 14, font: fBold });
+    b1.drawText('ini', { x: 89, y: 750, size: 14, font: fBold });
+    b1.drawText(' storiche del Mediterraneo', { x: 106, y: 750, size: 14, font: fBold });
+    b1.drawText('Testo dettagliato sulle origini marittime e i commerci antichi.', { x: 60, y: 700, size: 11, font: fReg });
+    for (let i = 0; i < 2; i++) {
+      const p = doc.addPage([595.28, 841.89]);
+      p.drawText('Continuazione sulle rotte commerciali e i porti fenici.', { x: 60, y: 740, size: 11, font: fReg });
+    }
+    // Pages 6..8: Body section 2 (printed page 4..6)
+    const b2 = doc.addPage([595.28, 841.89]);
+    b2.drawText('Espansione commerciale rinascimentale', { x: 60, y: 750, size: 14, font: fBold });
+    b2.drawText('Le repubbliche marinare di Venezia e Genova dominano i traffici.', { x: 60, y: 700, size: 11, font: fReg });
+    for (let i = 0; i < 2; i++) {
+      const p = doc.addPage([595.28, 841.89]);
+      p.drawText('Banche, lettere di cambio e rotte verso oriente.', { x: 60, y: 740, size: 11, font: fReg });
+    }
+    // Page 9: Back-of-book Italian Indice (NO dots, right-aligned page numbers!)
+    const toc = doc.addPage([595.28, 841.89]);
+    toc.drawText('INDICE', { x: 60, y: 760, size: 18, font: fBold });
+    toc.drawText('Capitolo 1 Origini storiche del Mediterraneo', { x: 60, y: 710, size: 11, font: fReg });
+    toc.drawText('1', { x: 500, y: 710, size: 11, font: fReg });
+    toc.drawText('Capitolo 2 Espansione commerciale rinascimentale', { x: 60, y: 685, size: 11, font: fReg });
+    toc.drawText('4', { x: 500, y: 685, size: 11, font: fReg });
+
+    const bytes = await doc.save();
+    const info = await inspectExistingPdf(bytes, 'Storia_Commercio.pdf');
+
+    expect(info.bookAnalysis?.detectionMethod).toBe('toc');
+    // Offset calibrated to +2: Cap 1 -> PDF page 3..5, Cap 2 -> PDF page 6..9
+    const cap1 = info.suggestedChapters.find((c) => c.chapterNumber === 1);
+    const cap2 = info.suggestedChapters.find((c) => c.chapterNumber === 2);
+    expect(cap1).toBeDefined();
+    expect(cap2).toBeDefined();
+    expect(cap1!.startPage).toBe(3);
+    expect(cap1!.endPage).toBe(5);
+    expect(cap2!.startPage).toBe(6);
+  });
 });
 
 describe('PowerPoint Converters (.pptx & legacy .ppt)', () => {

@@ -438,6 +438,10 @@ test.describe('PDF MST Mobile PWA End-to-End', () => {
     await expect(page.locator('#split-chat-messages')).toContainText('Capitolo 2');
     await expect(page.locator('#split-chat-messages')).toContainText('Capitolo 3');
 
+    await page.locator('#input-split-chat').fill('Di cosa parla il Capitolo 2?');
+    await page.locator('#btn-send-split-chat').click();
+    await expect(page.locator('#split-chat-messages')).toContainText('Algoritmi');
+
     await page.locator('#input-split-chat').fill('Dammi il pdf di solo il Capitolo 1 e Capitolo 2');
     await page.locator('#btn-send-split-chat').click();
 
@@ -455,6 +459,18 @@ test.describe('PDF MST Mobile PWA End-to-End', () => {
     const cap1Bytes = fs.readFileSync((await dl.path())!);
     const cap1Pdf = await PDFDocument.load(cap1Bytes);
     expect(cap1Pdf.getPageCount()).toBe(3);
+
+    // Upload a scanned image-only PDF -> shows explicit OCR Book Reader banner instead of falsely claiming unnumbered!
+    const scannedPath = path.join(fixtures.dir, 'libro_scansionato.pdf');
+    const scanDoc = await PDFDocument.create();
+    const scanImg = await scanDoc.embedPng(fs.readFileSync(fixtures.readableTextPng));
+    const sp = scanDoc.addPage([595.28, 841.89]);
+    sp.drawImage(scanImg, { x: 40, y: 120, width: 515, height: 600 });
+    fs.writeFileSync(scannedPath, Buffer.from(await scanDoc.save()));
+
+    await page.locator('#input-split-existing-pdf').setInputFiles(scannedPath);
+    await expect(page.locator('#scanned-pdf-ocr-banner')).toBeVisible();
+    await expect(page.locator('#btn-ocr-scan-book')).toBeVisible();
 
     expect(pageErrors).toEqual([]);
   });

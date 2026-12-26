@@ -1,11 +1,16 @@
-import type { ChapterSegment } from '../types';
-import { yieldToMainThread } from './memoryGuard';
+import type { ChapterSegment, OcrLanguage } from '../types';
+import { releaseCanvas, yieldToMainThread } from './memoryGuard';
+import { runOcrOnImage, terminateOcrWorker } from './ocrEngine';
 
 export interface ExtractedLine {
   text: string;
+  /** Preserves wide visual column gaps (`   `) for Table of Contents parsing */
+  rawColumnText?: string;
   fontSize: number;
-  /** Normalized vertical coordinate from top of page (0 = top, 1 = bottom) */
+  /** Normalized vertical coordinate from top of visible page (0 = top, 1 = bottom) */
   yNorm: number;
+  isBold?: boolean;
+  hasColumnGap?: boolean;
 }
 
 export interface PageTextRecord {
@@ -22,14 +27,30 @@ export interface BookAnalysis {
   hasDigitalText: boolean;
   totalWords: number;
   chapters: ChapterSegment[];
-  detectionMethod: 'outlines' | 'headings' | 'toc' | 'context' | 'structure' | 'single';
+  detectionMethod:
+    | 'outlines'
+    | 'headings'
+    | 'toc'
+    | 'display-titles'
+    | 'context'
+    | 'ocr-scan'
+    | 'structure'
+    | 'single';
   summary: string;
   pages: PageTextRecord[];
+  /** Diagnostic telemetry so the UI/chat always knows exactly how the PDF was read */
+  diagnostics?: {
+    workerFallbackUsed: boolean;
+    outlinesFound: number;
+    tocEntriesFound: number;
+    ocrScanned: boolean;
+  };
 }
 
 interface RawOutlineAnchor {
   title: string;
   page: number;
+  depth?: number;
 }
 
 const STOPWORDS = new Set([
@@ -77,9 +98,19 @@ export function normalizeSearchText(text: string): string {
     .trim();
 }
 
+/**
+ * Collapse publisher-tracked spaced-out headings like "C A P I T O L O  1" -> "CAPITOLO 1"
+ * or "I N D I C E" -> "INDICE".
+ */
+export function collapseSpacedLetters(text: string): string {
+  return text.replace(/\b(?:[A-Za-zÀ-ÿ]\s){3,}[A-Za-zÀ-ÿ]\b/g, (seq) => seq.replace(/\s+/g, ''));
+}
+
 export function romanToInt(raw: string): number | null {
   const s = raw.trim().toUpperCase();
   if (!/^[IVXLCDM]{1,7}$/.test(s)) return null;
+  // Validate proper Roman syntax so random words like "IL", "MI", "DI", "CI" are rejected!
+  if (!/^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/.test(s)) return null;
   const vals: Record<string, number> = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
   let total = 0;
   for (let i = 0; i < s.length; i++) {
@@ -91,7 +122,7 @@ export function romanToInt(raw: string): number | null {
 }
 
 export function parseNumberToken(token: string): number | null {
-  const trimmed = token.trim();
+  const trimmed = token.trim().replace(/[°º.]+$/, '');
   if (/^\d{1,3}$/.test(trimmed)) {
     const n = parseInt(trimmed, 10);
     return n >= 1 && n <= 300 ? n : null;
@@ -107,20 +138,28 @@ export function parseNumberToken(token: string): number | null {
  * Extract an explicit chapter/part/section number from a heading or bookmark title.
  */
 export function parseChapterNumberFromText(title: string): number | null {
-  const clean = title.trim();
+  const clean = collapseSpacedLetters(title.trim());
   const explicit = clean.match(
-    /(?:capitolo|cap\.?|chapter|ch\.?|parte|part|sezione|section|sez\.?|modulo|module|unit[àa]|unit|lezione|lesson)\s+([0-9]{1,3}|[ivxlcdm]{1,6}|primo|prima|secondo|seconda|terzo|terza|quarto|quarta|quinto|quinta|sesto|sesta|settimo|settima|ottavo|ottava|nono|nona|decimo|decima|undicesimo|dodicesimo|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\b/i,
+    /(?:capitolo|cap\.?|chapter|ch\.?|parte|part|sezione|section|sez\.?|modulo|module|unit[àa]|unit|lezione|lesson|tema|libro|canto|atto|argomento)\s+([0-9]{1,3}[°º]?|[ivxlcdm]{1,6}|primo|prima|secondo|seconda|terzo|terza|quarto|quarta|quinto|quinta|sesto|sesta|settimo|settima|ottavo|ottava|nono|nona|decimo|decima|undicesimo|dodicesimo|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\b/i,
   );
   if (explicit?.[1]) {
     return parseNumberToken(explicit[1]);
   }
-  const leading = clean.match(/^(\d{1,2})\s*[.):\-–—]\s+\S/);
+  // Leading "1. Title", "1 - Title", "1 Title", "01 Title", "1° Title" (NOT "1.2 Title")
+  const leading = clean.match(/^0?(\d{1,2})[°º]?(?:\.(?!\d)|\s*[:\-–—]|\s+)\s*[A-Za-zÀ-ÿ]/);
   if (leading?.[1]) {
     return parseInt(leading[1], 10);
   }
-  const leadingRoman = clean.match(/^([IVXL]{1,5})\s*[.):\-–—]\s+\S/);
+  // Standalone number "1", "02", "III"
+  if (/^0?\d{1,2}[°º.]?$/.test(clean)) {
+    return parseNumberToken(clean);
+  }
+  const leadingRoman = clean.match(/^([IVXL]{1,5})(?:[.):\-–—]\s+|\s+)[A-ZÀ-Ý]/);
   if (leadingRoman?.[1]) {
     return romanToInt(leadingRoman[1]);
+  }
+  if (/^[IVXL]{1,5}\.?$/.test(clean)) {
+    return romanToInt(clean.replace(/\.$/, ''));
   }
   return null;
 }
@@ -227,110 +266,236 @@ function computeMedian(values: number[]): number {
 
 /**
  * Identify repeated running headers/footers across pages so they don't trigger false chapters.
+ * Also catches chapter-specific running headers (e.g. a small header at yNorm < 0.10 repeated on 4+ consecutive pages).
  */
-function findRunningChromeStrings(pages: readonly PageTextRecord[]): Set<string> {
+function findRunningChromeStrings(pages: readonly PageTextRecord[], medianFont: number): Set<string> {
   const freq = new Map<string, number>();
+  const smallEdgeFreq = new Map<string, number>();
+
   for (const p of pages) {
     const seenOnPage = new Set<string>();
+    const seenSmallEdge = new Set<string>();
     for (const line of p.lines) {
-      if (line.yNorm <= 0.14 || line.yNorm >= 0.87) {
-        const key = normalizeSearchText(line.text);
-        if (key.length >= 3 && key.length <= 80 && !seenOnPage.has(key)) {
+      if (line.yNorm <= 0.13 || line.yNorm >= 0.87) {
+        const key = normalizeSearchText(collapseSpacedLetters(line.text));
+        if (key.length >= 3 && key.length <= 90 && !seenOnPage.has(key)) {
           seenOnPage.add(key);
           freq.set(key, (freq.get(key) ?? 0) + 1);
+        }
+        if (
+          line.fontSize <= medianFont * 1.08 &&
+          key.length >= 3 &&
+          key.length <= 90 &&
+          !seenSmallEdge.has(key)
+        ) {
+          seenSmallEdge.add(key);
+          smallEdgeFreq.set(key, (smallEdgeFreq.get(key) ?? 0) + 1);
         }
       }
     }
   }
 
-  const threshold = Math.max(3, Math.floor(pages.length * 0.25));
   const running = new Set<string>();
+  const globalThreshold = Math.max(3, Math.floor(pages.length * 0.2));
   for (const [key, count] of freq) {
-    if (count >= threshold) {
-      running.add(key);
-    }
+    if (count >= globalThreshold) running.add(key);
+  }
+  // Small running chapter headers repeated at top/bottom edge on >= 4 pages (even within a single chapter!)
+  for (const [key, count] of smallEdgeFreq) {
+    if (count >= 4) running.add(key);
   }
   return running;
 }
 
+const TOC_LINE_DOTTED_OR_COL_RE =
+  /^(.{2,88}?)\s*(?:\.{2,}|…|\s{2,})\s*(\d{1,4})\s*$/;
+const TOC_LINE_SINGLE_SPACE_RE =
+  /^((?:capitolo|cap\.?|chapter|parte|sezione|modulo|unit[àa]|lezione|appendice|introduzione|prefazione|conclusione|bibliografia|\d{1,2}\.?|[IVX]{1,5}\.?)\b.{0,78}?)\s+(\d{1,4})\s*$/i;
+
 /**
- * Detect whether a page is a Table of Contents (Indice / Sommario) page so TOC lines
- * don't falsely register as actual chapter start pages.
+ * Detect whether a page is a Table of Contents (Indice / Sommario / Contents) page
+ * so TOC lines aren't mistaken for body chapters AND can be parsed into a full book TOC.
  */
 function isLikelyTocPage(page: PageTextRecord): boolean {
-  const lines = page.lines.map((l) => l.text.trim()).filter(Boolean);
+  const lines = page.lines
+    .map((l) => ({
+      clean: collapseSpacedLetters(l.text.trim()),
+      col: collapseSpacedLetters((l.rawColumnText ?? l.text).trim()),
+      hasGap: Boolean(l.hasColumnGap),
+    }))
+    .filter((l) => l.clean.length > 0);
   if (lines.length < 3) return false;
 
-  let dottedOrPageEndCount = 0;
+  let tocEntryCount = 0;
   let chapterMentions = 0;
   let hasTocTitle = false;
 
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]!;
-    if (i < 4 && /^(?:indice|sommario|table of contents|contents)$/i.test(l)) {
+    const { clean, col, hasGap } = lines[i]!;
+    if (
+      i < 5 &&
+      /^(?:indice|indice\s+generale|sommario|table\s+of\s+contents|contents|piano\s+dell['’]opera)$/i.test(
+        clean,
+      )
+    ) {
       hasTocTitle = true;
     }
-    if (/(?:\.{2,}|…|\s{3,})\s*\d{1,4}\s*$/.test(l)) {
-      dottedOrPageEndCount++;
+    if (
+      TOC_LINE_DOTTED_OR_COL_RE.test(col) ||
+      (hasGap && /\s\d{1,4}\s*$/.test(clean)) ||
+      TOC_LINE_SINGLE_SPACE_RE.test(clean)
+    ) {
+      tocEntryCount++;
     }
-    if (/^(?:capitolo|cap\.?|chapter|parte|sezione|modulo|unit[àa])\s+/i.test(l)) {
+    if (/^(?:capitolo|cap\.?|chapter|parte|sezione|modulo|unit[àa]|lezione)\s+/i.test(clean)) {
       chapterMentions++;
     }
   }
 
   return (
-    (hasTocTitle && (dottedOrPageEndCount >= 2 || chapterMentions >= 2)) ||
-    dottedOrPageEndCount >= 4 ||
+    (hasTocTitle && (tocEntryCount >= 2 || chapterMentions >= 2)) ||
+    tocEntryCount >= 4 ||
     chapterMentions >= 4
   );
 }
 
 /**
- * Extract printed Table of Contents entries (title + printed page number) if present.
+ * Extract printed Table of Contents entries from BOTH the front (first 22 pages)
+ * AND the back (last 22 pages — very common in Italian published books!).
  */
 function extractPrintedTocEntries(
   pages: readonly PageTextRecord[],
-): Array<{ title: string; printedPage: number }> {
-  const entries: Array<{ title: string; printedPage: number }> = [];
-  const scanLimit = Math.min(pages.length, 15);
+): Array<{ title: string; printedPage: number; isSubSection: boolean }> {
+  const entries: Array<{ title: string; printedPage: number; isSubSection: boolean }> = [];
+  const candidateIndices = new Set<number>();
 
-  for (let i = 0; i < scanLimit; i++) {
-    const page = pages[i]!;
+  const frontLimit = Math.min(pages.length, 22);
+  for (let i = 0; i < frontLimit; i++) candidateIndices.add(i);
+  const backStart = Math.max(0, pages.length - 22);
+  for (let i = backStart; i < pages.length; i++) candidateIndices.add(i);
+
+  const sortedIndices = [...candidateIndices].sort((a, b) => a - b);
+
+  for (const idx of sortedIndices) {
+    const page = pages[idx]!;
     if (!isLikelyTocPage(page)) continue;
 
-    for (const line of page.lines) {
-      const m = line.text.trim().match(/^(.{3,72}?)\s*(?:\.{2,}|…|\s{2,})\s*(\d{1,4})\s*$/);
+    for (let li = 0; li < page.lines.length; li++) {
+      const line = page.lines[li]!;
+      const colText = collapseSpacedLetters((line.rawColumnText ?? line.text).trim());
+      const cleanText = collapseSpacedLetters(line.text.trim());
+
+      const m =
+        colText.match(TOC_LINE_DOTTED_OR_COL_RE) ?? cleanText.match(TOC_LINE_SINGLE_SPACE_RE);
       if (!m?.[1] || !m[2]) continue;
-      const title = m[1].replace(/\.+$/, '').trim();
+
+      const rawTitle = m[1].replace(/[\s.…\-–—]+$/, '').trim();
       const printedPage = parseInt(m[2], 10);
-      if (printedPage >= 1 && printedPage <= pages.length + 20 && title.length >= 3) {
-        entries.push({ title, printedPage });
+      if (rawTitle.length < 2 || rawTitle.length > 90) continue;
+      if (printedPage < 1 || printedPage > pages.length + 40) continue;
+      // Ignore pure numbers or figure lists
+      if (/^\d+$/.test(rawTitle) || /^(?:fig\.?|figura|tab\.?|tabella)\s+\d/i.test(rawTitle)) {
+        continue;
+      }
+
+      const isSubSection = /^\d+\.\d+/.test(rawTitle);
+      entries.push({ title: rawTitle, printedPage, isSubSection });
+    }
+  }
+
+  // If we have >= 2 top-level entries, drop numbered subsections (1.1, 1.2) so chapters stay clean
+  const topLevel = entries.filter((e) => !e.isSubSection);
+  return topLevel.length >= 2 ? topLevel : entries;
+}
+
+/**
+ * Calibrate printed TOC page numbers to 1-based PDF page indices via majority-vote offset matching.
+ */
+function calibratePrintedToc(
+  tocEntries: ReadonlyArray<{ title: string; printedPage: number }>,
+  pages: readonly PageTextRecord[],
+): Array<{ title: string; page: number; reason: string }> {
+  const pageCount = pages.length;
+  const offsetVotes = new Map<number, number>();
+
+  for (const entry of tocEntries.slice(0, 12)) {
+    const normEntry = normalizeSearchText(entry.title);
+    if (normEntry.length < 4) continue;
+    const probeWords = tokenizeContentWords(entry.title).slice(0, 3);
+    const probeKey = normEntry.slice(0, 26);
+
+    for (const p of pages) {
+      if (isLikelyTocPage(p)) continue;
+      const topNorm = normalizeSearchText(
+        p.lines
+          .filter((l) => l.yNorm <= 0.55)
+          .map((l) => collapseSpacedLetters(l.text))
+          .join(' '),
+      );
+      if (!topNorm) continue;
+
+      const exactHit = probeKey.length >= 5 && topNorm.includes(probeKey);
+      const wordsHit =
+        probeWords.length >= 2 && probeWords.every((w) => topNorm.includes(w));
+
+      if (exactHit || wordsHit) {
+        const diff = p.pageNumber - entry.printedPage;
+        if (diff >= -25 && diff <= 50) {
+          offsetVotes.set(diff, (offsetVotes.get(diff) ?? 0) + (exactHit ? 2 : 1));
+          break;
+        }
       }
     }
   }
 
-  return entries;
+  let bestOffset = 0;
+  let bestScore = 0;
+  for (const [off, score] of offsetVotes) {
+    if (score > bestScore) {
+      bestScore = score;
+      bestOffset = off;
+    }
+  }
+
+  const mapped: Array<{ title: string; page: number; reason: string }> = [];
+  for (const e of tocEntries) {
+    const pdfPage = Math.max(1, Math.min(pageCount, e.printedPage + bestOffset));
+    if (mapped.length === 0 || pdfPage > mapped[mapped.length - 1]!.page) {
+      mapped.push({
+        title: e.title,
+        page: pdfPage,
+        reason: "Rilevato dall'indice del libro",
+      });
+    }
+  }
+  return mapped;
 }
 
+// Explicit keyword chapter regex: allows optional punctuation OR plain space before subtitle!
 const EXPLICIT_CHAPTER_RE =
-  /^(?:capitolo|cap\.?|chapter|ch\.?|parte|part|sezione|section|sez\.?|modulo|module|unit[àa]|unit|lezione|lesson|appendice|appendix)\s+([0-9]{1,3}|[ivxlcdm]{1,6}|[a-z]\b|primo|prima|secondo|seconda|terzo|terza|quarto|quarta|quinto|quinta|sesto|sesta|settimo|settima|ottavo|ottava|nono|nona|decimo|decima|undicesimo|dodicesimo|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)(?:\s*[:.\-–—]\s*(.*))?$/i;
+  /^(?:capitolo|cap\.?|chapter|ch\.?|parte|part|sezione|section|sez\.?|modulo|module|unit[àa]|unit|lezione|lesson|tema|libro|canto|atto|appendice|appendix)\s+([0-9]{1,3}[°º]?|[ivxlcdm]{1,6}|[a-z]\b|primo|prima|secondo|seconda|terzo|terza|quarto|quarta|quinto|quinta|sesto|sesta|settimo|settima|ottavo|ottava|nono|nona|decimo|decima|undicesimo|dodicesimo|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)(?:\s*(?:[:.\-–—]\s*|\s+)(.*))?$/i;
 
 const CANONICAL_SECTION_RE =
-  /^(?:introduzione|prefazione|premessa|prologo|epilogo|conclusione|conclusioni|bibliografia|glossario|appendice|esercizi|soluzioni|riepilogo|introduction|preface|prologue|epilogue|conclusion|conclusions|references|bibliography|glossary|appendix)$/i;
+  /^(?:introduzione|prefazione|premessa|prologo|presentazione|avvertenza|epilogo|postfazione|conclusione|conclusioni|bibliografia|riferimenti|glossario|appendice|esercizi|soluzioni|riepilogo|ringraziamenti|introduction|preface|prologue|epilogue|afterword|conclusion|conclusions|references|bibliography|glossary|appendix)$/i;
+
+const EXCLUDE_NON_CHAPTER_RE =
+  /^(?:fig\.?|figura|figure|tab\.?|tabella|table|pag\.?|pagina|page|es\.?|esempio|nota|note|box|scheda|grafico)\s+\d/i;
 
 /**
  * Pure deterministic book structure & context segmentation engine.
- * Works on extracted PDF page texts, OCR'd photos, or synthetic test books:
- * 1) Native PDF outlines/bookmarks (if >= 2)
- * 2) Printed chapter/section headings (stripping running headers & TOC pages)
- * 3) Printed TOC/Indice calibrated to actual PDF pages
- * 4) Semantic context/topic shifts via sliding-window TF-IDF cosine cohesion
+ * Works on extracted PDF page texts, OCR'd scans, or test books:
+ * 1) Native PDF outlines/bookmarks (flattened to chapter depth when nested under Parts)
+ * 2) Printed chapter/section headings (explicit keywords, numbered titles with/without punctuation,
+ *    standalone giant/bold chapter numerals `1`, `2`, `I`, `II`, and canonical sections)
+ * 3) Printed TOC/Indice (front OR back of book) calibrated via majority vote
+ * 4) Prominent unnumbered display-font chapter titles
+ * 5) Semantic context/topic shifts via sliding-window TF-IDF cosine cohesion
  */
 export function analyzePageTextsIntoChapters(
   pages: readonly PageTextRecord[],
   pageDimensions?: ReadonlyArray<{ width: number; height: number; isLandscape: boolean }>,
   outlines?: ReadonlyArray<RawOutlineAnchor>,
-): Omit<BookAnalysis, 'pages' | 'pageCount' | 'hasDigitalText' | 'totalWords'> {
+): Omit<BookAnalysis, 'pages' | 'pageCount' | 'hasDigitalText' | 'totalWords' | 'diagnostics'> {
   const pageCount = pages.length;
   if (pageCount === 0) {
     return {
@@ -342,7 +507,6 @@ export function analyzePageTextsIntoChapters(
 
   const { vectors } = buildTfIdfVectors(pages);
 
-  // Helper to convert sorted anchors into complete contiguous ChapterSegments
   const anchorsToSegments = (
     rawAnchors: ReadonlyArray<{ title: string; page: number; reason: string }>,
     prefixId: string,
@@ -373,7 +537,7 @@ export function analyzePageTextsIntoChapters(
       const endPage = Math.max(startPage, nextStart - 1);
       return {
         id: `${prefixId}-${idx + 1}`,
-        title: anchor.title.slice(0, 68),
+        title: anchor.title.slice(0, 72),
         startPage,
         endPage,
         reason: anchor.reason,
@@ -402,7 +566,7 @@ export function analyzePageTextsIntoChapters(
     }
   }
 
-  // LAYER 2: Printed Chapter & Section Heading Analysis (Text + Font Size + Top-of-Page Position)
+  // Compute typography baseline
   const allFontSizes: number[] = [];
   for (const p of pages) {
     for (const l of p.lines) {
@@ -410,66 +574,147 @@ export function analyzePageTextsIntoChapters(
     }
   }
   const medianFont = computeMedian(allFontSizes);
-  const runningChrome = findRunningChromeStrings(pages);
+  const runningChrome = findRunningChromeStrings(pages, medianFont);
 
+  // Extract printed TOC early so we can compare/reconcile with body headings
+  const rawTocEntries = extractPrintedTocEntries(pages);
+  const calibratedToc =
+    rawTocEntries.length >= 2 ? calibratePrintedToc(rawTocEntries, pages) : [];
+
+  // LAYER 2: Multi-style Printed Chapter & Section Heading Detection
   const headingAnchors: Array<{ title: string; page: number; reason: string }> = [];
+  const standaloneNumCandidates: Array<{
+    num: number;
+    label: string;
+    page: number;
+    fontSize: number;
+  }> = [];
+  const bigDisplayCandidates: Array<{ title: string; page: number; fontSize: number }> = [];
 
   for (const page of pages) {
     if (isLikelyTocPage(page)) continue;
 
-    // Inspect top portion of page (first 8 non-running lines with yNorm <= 0.52)
+    // Inspect top 60% of page (first 10 non-running lines)
     const topLines = page.lines
-      .filter((l) => l.yNorm <= 0.52 && !runningChrome.has(normalizeSearchText(l.text)))
-      .slice(0, 8);
+      .filter((l) => l.yNorm <= 0.6 && !runningChrome.has(normalizeSearchText(collapseSpacedLetters(l.text))))
+      .slice(0, 10);
 
     let matchedHeading: string | null = null;
     let matchedReason = 'Titolo capitolo rilevato nel testo';
 
     for (let i = 0; i < topLines.length; i++) {
       const line = topLines[i]!;
-      const txt = line.text.trim();
-      if (txt.length < 3 || txt.length > 96) continue;
+      const txt = collapseSpacedLetters(line.text.trim());
+      if (!txt || txt.length > 105) continue;
+      if (EXCLUDE_NON_CHAPTER_RE.test(txt)) continue;
 
+      const isProminent = line.fontSize >= medianFont * 1.14 || Boolean(line.isBold);
+      const isVeryBig = line.fontSize >= medianFont * 1.32;
+      const isSmallEdgeLine = (line.yNorm < 0.09 || line.yNorm > 0.88) && line.fontSize <= medianFont * 1.05;
+
+      // 2A) Explicit chapter keyword: "Capitolo 1", "Capitolo 1 La Fisica", "Cap. II", "Parte Prima", etc.
       const explicitMatch = txt.match(EXPLICIT_CHAPTER_RE);
-      if (explicitMatch) {
+      if (explicitMatch && !isSmallEdgeLine) {
         let title = txt;
-        // If line is purely "Capitolo 1" and next line is a short subtitle, combine them!
+        const hasInlineTitle = Boolean(explicitMatch[2]?.trim());
         const nextLine = topLines[i + 1];
         if (
-          !explicitMatch[2] &&
+          !hasInlineTitle &&
           nextLine &&
           nextLine.text.trim().length >= 3 &&
-          nextLine.text.trim().length <= 68 &&
-          !EXPLICIT_CHAPTER_RE.test(nextLine.text.trim()) &&
-          (nextLine.fontSize >= medianFont * 1.05 || nextLine.yNorm - line.yNorm < 0.08)
+          nextLine.text.trim().length <= 78 &&
+          !EXPLICIT_CHAPTER_RE.test(collapseSpacedLetters(nextLine.text.trim())) &&
+          (nextLine.fontSize >= medianFont * 1.02 || nextLine.yNorm - line.yNorm < 0.12)
         ) {
-          title = `${txt} — ${nextLine.text.trim()}`;
+          title = `${txt} — ${collapseSpacedLetters(nextLine.text.trim())}`;
         }
         matchedHeading = title;
         matchedReason = 'Intestazione capitolo rilevata nel testo';
         break;
       }
 
-      if (
-        i <= 2 &&
-        CANONICAL_SECTION_RE.test(txt) &&
-        (line.fontSize >= medianFont * 1.1 || page.lines.length <= 25)
-      ) {
+      // 2B) Canonical editorial section: "Introduzione", "Prefazione", "Bibliografia", "Conclusione"
+      if (i <= 3 && CANONICAL_SECTION_RE.test(txt) && !isSmallEdgeLine && (isProminent || page.lines.length <= 28)) {
         matchedHeading = capitalizeWord(txt.toLowerCase());
         matchedReason = 'Sezione editoriale rilevata';
         break;
       }
 
-      // Prominent large-font numbered heading near top of page (e.g., "1. Meccanica", "II. Termodinamica")
+      // 2C) Numbered chapter heading WITH OR WITHOUT punctuation:
+      // "1. Meccanica", "1 Meccanica", "01 - Introduzione", "II. Origini", "1° Principi"
+      // Excludes subsections like "1.2 ..." and plain lowercase sentences
+      if (
+        i <= 4 &&
+        line.yNorm <= 0.48 &&
+        !isSmallEdgeLine &&
+        (isProminent || txt === txt.toUpperCase())
+      ) {
+        const numTitleMatch = txt.match(
+          /^(?:0?(\d{1,2})[°º]?|([IVXL]{1,5}))(?:\.(?!\d)\s*|\s*[:\-–—]\s*|\s+)([A-ZÀ-Ý][^\n]{2,76})$/,
+        );
+        if (numTitleMatch) {
+          const numVal = numTitleMatch[1]
+            ? parseInt(numTitleMatch[1], 10)
+            : romanToInt(numTitleMatch[2]!);
+          const rest = numTitleMatch[3]!.trim();
+          // Reject dates ("12 Gennaio 2024") or short garbage
+          const isDate =
+            /^(?:gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre|january|february|march|april|may|june|july|august|september|october|november|december)\b/i.test(
+              rest,
+            );
+          if (numVal !== null && numVal >= 1 && numVal <= 60 && !isDate && !/[.?!]$/.test(rest)) {
+            matchedHeading = `Capitolo ${numVal} — ${rest}`;
+            matchedReason = 'Titolo capitolo numerato rilevato';
+            break;
+          }
+        }
+      }
+
+      // 2D) Standalone chapter number on line 1 (e.g. giant "1", "2", "I", "II", "1.")
+      // optionally followed by a title line ("L'origine delle specie")
       if (
         i <= 2 &&
-        line.yNorm <= 0.34 &&
-        line.fontSize >= medianFont * 1.24 &&
-        /^(?:\d{1,2}|[IVX]{1,4})\s*[.\-–—:]\s+[A-ZÀ-Ý][^\n]{2,64}$/.test(txt)
+        line.yNorm >= 0.05 &&
+        line.yNorm <= 0.5 &&
+        !isSmallEdgeLine &&
+        /^(?:0?\d{1,2}[°º.]?|[IVXL]{1,5}\.?)$/.test(txt)
       ) {
-        matchedHeading = txt;
-        matchedReason = 'Titolo numerato in evidenza';
-        break;
+        const parsedNum = parseNumberToken(txt);
+        const nextLine = topLines[i + 1];
+        const nextClean = nextLine ? collapseSpacedLetters(nextLine.text.trim()) : '';
+        const nextIsHeading = Boolean(
+          nextLine &&
+            nextClean.length >= 3 &&
+            nextClean.length <= 74 &&
+            !/^\d+$/.test(nextClean) &&
+            (nextLine.fontSize >= medianFont * 1.12 ||
+              Boolean(nextLine.isBold) ||
+              nextClean === nextClean.toUpperCase()),
+        );
+        if (parsedNum !== null && parsedNum >= 1 && parsedNum <= 80 && (isVeryBig || nextIsHeading || Boolean(line.isBold))) {
+          const label = nextIsHeading
+            ? `Capitolo ${parsedNum} — ${nextClean}`
+            : `Capitolo ${parsedNum}`;
+          standaloneNumCandidates.push({
+            num: parsedNum,
+            label,
+            page: page.pageNumber,
+            fontSize: line.fontSize,
+          });
+        }
+      }
+
+      // 2E) Unnumbered huge display-font chapter title near top of page
+      if (
+        i <= 2 &&
+        line.yNorm <= 0.4 &&
+        line.fontSize >= medianFont * 1.42 &&
+        txt.length >= 4 &&
+        txt.length <= 68 &&
+        !/^\d+$/.test(txt) &&
+        !/[.?!]$/.test(txt)
+      ) {
+        bigDisplayCandidates.push({ title: txt, page: page.pageNumber, fontSize: line.fontSize });
       }
     }
 
@@ -482,46 +727,85 @@ export function analyzePageTextsIntoChapters(
     }
   }
 
-  if (headingAnchors.length >= 2) {
-    const chapters = anchorsToSegments(headingAnchors, 'chapter');
-    return {
-      chapters,
-      detectionMethod: 'headings',
-      summary: `Analizzato il testo del libro: rilevati ${chapters.length} capitoli/sezioni.`,
-    };
-  }
+  // Validate standalone numeral candidates (must form a sparse ascending chapter sequence, NOT page numbers!)
+  const validatedStandalone: Array<{ title: string; page: number; reason: string }> = [];
+  if (standaloneNumCandidates.length >= 2) {
+    // Filter out candidates whose number equals the page number on >= 3 consecutive pages
+    const matchingPageNumCount = standaloneNumCandidates.filter((c) => c.num === c.page).length;
+    const avgPageGap =
+      (standaloneNumCandidates[standaloneNumCandidates.length - 1]!.page -
+        standaloneNumCandidates[0]!.page) /
+      Math.max(1, standaloneNumCandidates.length - 1);
 
-  // LAYER 2B: Printed TOC (Indice/Sommario) Calibration
-  const tocEntries = extractPrintedTocEntries(pages);
-  if (tocEntries.length >= 2) {
-    // Estimate offset between printed page number and 1-based PDF page index
-    let offset = 0;
-    const firstToc = tocEntries[0]!;
-    const firstKey = normalizeSearchText(firstToc.title).slice(0, 28);
-    if (firstKey.length >= 5) {
-      for (const p of pages) {
-        if (isLikelyTocPage(p)) continue;
-        if (normalizeSearchText(p.text.slice(0, 350)).includes(firstKey)) {
-          offset = p.pageNumber - firstToc.printedPage;
-          break;
+    if (avgPageGap >= 1.8 && matchingPageNumCount < standaloneNumCandidates.length * 0.75) {
+      let lastNum = 0;
+      for (const cand of standaloneNumCandidates) {
+        if (cand.num > lastNum && cand.num <= lastNum + 5) {
+          validatedStandalone.push({
+            title: cand.label,
+            page: cand.page,
+            reason: 'Numero capitolo in evidenza',
+          });
+          lastNum = cand.num;
         }
       }
     }
+  }
 
-    const calibrated = tocEntries
-      .map((e) => ({
-        title: e.title,
-        page: Math.max(1, Math.min(pageCount, e.printedPage + offset)),
-        reason: 'Rilevato dall’indice stampato del libro',
-      }))
-      .filter((e, idx, arr) => idx === 0 || e.page > arr[idx - 1]!.page);
+  // Merge direct explicit headings + validated standalone numerals
+  const combinedHeadings = [...headingAnchors];
+  for (const vs of validatedStandalone) {
+    if (!combinedHeadings.some((h) => Math.abs(h.page - vs.page) <= 1)) {
+      combinedHeadings.push(vs);
+    }
+  }
 
-    if (calibrated.length >= 2) {
-      const chapters = anchorsToSegments(calibrated, 'toc');
+  // Choose the highest-signal chapter map between calibrated Printed TOC and Body Headings!
+  if (calibratedToc.length >= 2 && calibratedToc.length > combinedHeadings.length + 1) {
+    const chapters = anchorsToSegments(calibratedToc, 'toc');
+    return {
+      chapters,
+      detectionMethod: 'toc',
+      summary: `Ricostruiti ${chapters.length} capitoli dall'indice del libro.`,
+    };
+  }
+
+  if (combinedHeadings.length >= 2) {
+    const chapters = anchorsToSegments(combinedHeadings, 'chapter');
+    return {
+      chapters,
+      detectionMethod: 'headings',
+      summary: `Analizzato il libro: rilevati ${chapters.length} capitoli/sezioni.`,
+    };
+  }
+
+  if (calibratedToc.length >= 2) {
+    const chapters = anchorsToSegments(calibratedToc, 'toc');
+    return {
+      chapters,
+      detectionMethod: 'toc',
+      summary: `Ricostruiti ${chapters.length} capitoli dall'indice del libro.`,
+    };
+  }
+
+  // LAYER 2C: Prominent display-font unnumbered titles (sparse chapter openers)
+  if (bigDisplayCandidates.length >= 2 && bigDisplayCandidates.length <= Math.max(20, pageCount * 0.35)) {
+    const sparseTitles: Array<{ title: string; page: number; reason: string }> = [];
+    for (const c of bigDisplayCandidates) {
+      if (sparseTitles.length === 0 || c.page - sparseTitles[sparseTitles.length - 1]!.page >= 2) {
+        sparseTitles.push({
+          title: c.title,
+          page: c.page,
+          reason: 'Titolo sezione in evidenza nel testo',
+        });
+      }
+    }
+    if (sparseTitles.length >= 2) {
+      const chapters = anchorsToSegments(sparseTitles, 'display');
       return {
         chapters,
-        detectionMethod: 'toc',
-        summary: `Ricostruiti ${chapters.length} capitoli dall’indice stampato.`,
+        detectionMethod: 'display-titles',
+        summary: `Rilevate ${chapters.length} sezioni dai titoli principali del libro.`,
       };
     }
   }
@@ -548,17 +832,16 @@ export function analyzePageTextsIntoChapters(
       const page = pages[i]!;
       const prevPage = pages[i - 1]!;
       const firstNonRunning = page.lines.find(
-        (l) => l.yNorm <= 0.3 && !runningChrome.has(normalizeSearchText(l.text)),
+        (l) => l.yNorm <= 0.32 && !runningChrome.has(normalizeSearchText(collapseSpacedLetters(l.text))),
       );
       const hasBigTitle = Boolean(
         firstNonRunning &&
-          firstNonRunning.fontSize >= medianFont * 1.24 &&
+          (firstNonRunning.fontSize >= medianFont * 1.2 || firstNonRunning.isBold) &&
           firstNonRunning.text.trim().length >= 4 &&
           firstNonRunning.text.trim().length <= 72,
       );
       const prevWasSparse = prevPage.wordCount > 0 && prevPage.wordCount < medianWords * 0.48;
 
-      // Higher score = stronger context shift
       const shiftScore = (1 - sim) + (hasBigTitle ? 0.32 : 0) + (prevWasSparse ? 0.14 : 0);
       scores.push({ page: i + 1, sim, hasBigTitle, score: shiftScore });
     }
@@ -568,7 +851,6 @@ export function analyzePageTextsIntoChapters(
       scores.reduce((a, b) => a + (b.score - meanScore) ** 2, 0) / Math.max(1, scores.length);
     const stdScore = Math.sqrt(variance);
 
-    // Select genuine local peaks in topic shift
     const minSpan = pageCount >= 50 ? 4 : pageCount >= 16 ? 2 : 1;
     const rawCuts: number[] = [];
 
@@ -590,7 +872,6 @@ export function analyzePageTextsIntoChapters(
       }
     }
 
-    // Cap overly fragmented results to the top 14 clearest topic boundaries
     let selectedStarts = rawCuts;
     if (selectedStarts.length > 14) {
       const byScore = new Map(scores.map((s) => [s.page, s.score]));
@@ -609,25 +890,25 @@ export function analyzePageTextsIntoChapters(
         const startRec = pages[startPage - 1]!;
         const topLine = startRec.lines.find(
           (l) =>
-            l.yNorm <= 0.3 &&
-            l.fontSize >= medianFont * 1.2 &&
-            !runningChrome.has(normalizeSearchText(l.text)) &&
+            l.yNorm <= 0.32 &&
+            (l.fontSize >= medianFont * 1.18 || l.isBold) &&
+            !runningChrome.has(normalizeSearchText(collapseSpacedLetters(l.text))) &&
             l.text.trim().length >= 4 &&
-            l.text.trim().length <= 64,
+            l.text.trim().length <= 68,
         );
         const kwLabel = kws
           .slice(0, 2)
           .map(capitalizeWord)
           .join(' / ');
         const title = topLine
-          ? topLine.text.trim()
+          ? collapseSpacedLetters(topLine.text.trim())
           : kwLabel
             ? `Contesto ${idx + 1} · ${kwLabel}`
             : `Contesto ${idx + 1}`;
 
         return {
           id: `context-${idx + 1}`,
-          title: title.slice(0, 68),
+          title: title.slice(0, 72),
           startPage,
           endPage,
           reason: 'Cambio argomento / contesto rilevato nel testo',
@@ -639,12 +920,12 @@ export function analyzePageTextsIntoChapters(
       return {
         chapters,
         detectionMethod: 'context',
-        summary: `Nessun titolo di capitolo esplicito: rilevate ${chapters.length} sezioni per cambio di contesto/argomento.`,
+        summary: `Rilevate ${chapters.length} sezioni per cambio di contesto e argomento.`,
       };
     }
   }
 
-  // LAYER 4: Structural format / orientation transitions (for scanned image PDFs)
+  // LAYER 4: Structural format / orientation transitions
   if (pageDimensions && pageDimensions.length === pageCount) {
     const formatBreaks: number[] = [];
     for (let i = 1; i < pageDimensions.length; i++) {
@@ -676,7 +957,6 @@ export function analyzePageTextsIntoChapters(
     }
   }
 
-  // Single unified document — NEVER chop blindly into arbitrary 10-page chunks!
   const docKws = topKeywordsForRange(vectors, 1, pageCount, 4);
   return {
     chapters: [
@@ -690,8 +970,8 @@ export function analyzePageTextsIntoChapters(
         endPage: pageCount,
         reason:
           totalWords < 20
-            ? 'PDF scansionato senza testo digitale: usa la chat o gli intervalli'
-            : 'Contesto tematico uniforme',
+            ? 'Pagine immagine senza testo digitale: usa "Leggi capitoli con OCR"'
+            : 'Contesto tematico continuo',
         chapterNumber: 1,
         keywords: docKws,
       },
@@ -699,9 +979,51 @@ export function analyzePageTextsIntoChapters(
     detectionMethod: 'single',
     summary:
       totalWords < 20
-        ? `PDF di ${pageCount} pagine senza testo digitale incorporato (scansione): puoi specificare intervalli in chat o in Taglio Manuale.`
-        : `Documento di ${pageCount} pagine con argomento continuo: usa la chat per cercare un tema o estrarre intervalli precisi.`,
+        ? `PDF di ${pageCount} pagine scansionate (immagini senza testo digitale): avvia "Leggi capitoli con OCR" per riconoscere capitoli e indice.`
+        : `Letto l'intero testo (${totalWords} parole su ${pageCount} pag.): usa la chat per cercare un capitolo, un titolo o un argomento.`,
   };
+}
+
+/**
+ * Search directly inside extracted page text for an explicit chapter label (safety net when
+ * a book uses unusual typography that escaped automatic heading detection).
+ */
+export function findExplicitChapterStartsInRawText(
+  pages: readonly PageTextRecord[],
+): ChapterSegment[] {
+  const found: Array<{ num: number; title: string; page: number }> = [];
+  const seenNums = new Set<number>();
+
+  for (const p of pages) {
+    if (isLikelyTocPage(p)) continue;
+    for (const line of p.lines.slice(0, 12)) {
+      const clean = collapseSpacedLetters(line.text.trim());
+      const m = clean.match(EXPLICIT_CHAPTER_RE);
+      if (!m?.[1]) continue;
+      const num = parseNumberToken(m[1]);
+      if (num !== null && !seenNums.has(num)) {
+        seenNums.add(num);
+        found.push({ num, title: clean.slice(0, 68), page: p.pageNumber });
+        break;
+      }
+    }
+  }
+
+  if (found.length === 0) return [];
+  found.sort((a, b) => a.page - b.page);
+  const pageCount = pages.length;
+
+  return found.map((item, idx) => {
+    const nextStart = found[idx + 1]?.page ?? pageCount + 1;
+    return {
+      id: `raw-cap-${item.num}`,
+      title: item.title,
+      startPage: item.page,
+      endPage: Math.max(item.page, nextStart - 1),
+      reason: 'Trovato nel testo del libro',
+      chapterNumber: item.num,
+    };
+  });
 }
 
 /**
@@ -719,7 +1041,7 @@ export function searchTopicSegmentsInPages(
   const matchedPages: Array<{ page: number; score: number }> = [];
 
   for (const p of pages) {
-    const normPage = normalizeSearchText(p.text);
+    const normPage = normalizeSearchText(collapseSpacedLetters(p.text));
     if (!normPage) continue;
     let score = 0;
     if (normPhrase.length >= 4 && normPage.includes(normPhrase)) {
@@ -727,7 +1049,6 @@ export function searchTopicSegmentsInPages(
     }
     for (const term of queryTerms) {
       if (normPage.includes(term)) {
-        // Count occurrences (capped per term)
         let hits = 0;
         let idx = normPage.indexOf(term);
         while (idx !== -1 && hits < 5) {
@@ -744,7 +1065,6 @@ export function searchTopicSegmentsInPages(
 
   if (matchedPages.length === 0) return [];
 
-  // Cluster matched pages into contiguous intervals (bridging single-page gaps)
   const clusters: Array<{ start: number; end: number; totalScore: number }> = [];
   for (const hit of matchedPages) {
     const prev = clusters[clusters.length - 1];
@@ -771,18 +1091,14 @@ export function searchTopicSegmentsInPages(
 }
 
 let pdfJsWorkerConfigured = false;
+let pdfJsWorkerDisabledPermanently = false;
 
-/**
- * Full on-device PDF Book Analyzer powered by lazy-loaded pdfjs-dist.
- * Reads native hierarchical outlines (including named destinations) AND per-page text
- * with font sizes & positions to detect real chapters and context shifts without ever
- * rasterizing canvases (ultra-low RAM even on 300–600 page books).
- */
-export async function analyzePdfBook(
-  pdfBytes: Uint8Array,
-  pageDimensions?: ReadonlyArray<{ width: number; height: number; isLandscape: boolean }>,
-  onProgress?: (done: number, total: number, message: string) => void,
-): Promise<BookAnalysis> {
+async function openPdfJsWithFallback(pdfBytes: Uint8Array): Promise<{
+  pdfjs: typeof import('pdfjs-dist/legacy/build/pdf.mjs');
+  loadingTask: ReturnType<typeof import('pdfjs-dist/legacy/build/pdf.mjs')['getDocument']>;
+  pdf: Awaited<ReturnType<typeof import('pdfjs-dist/legacy/build/pdf.mjs')['getDocument']>['promise']>;
+  workerFallbackUsed: boolean;
+}> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 
   const isBrowser =
@@ -791,37 +1107,80 @@ export async function analyzePdfBook(
     typeof navigator !== 'undefined' &&
     !/jsdom/i.test(navigator.userAgent || '');
 
-  if (isBrowser && !pdfJsWorkerConfigured) {
-    pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-      'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
-      import.meta.url,
-    ).toString();
-    pdfJsWorkerConfigured = true;
+  const tryOpen = async (useWorker: boolean) => {
+    if (useWorker && !pdfJsWorkerConfigured) {
+      pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+        'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
+        import.meta.url,
+      ).toString();
+      pdfJsWorkerConfigured = true;
+    }
+    const copy = new Uint8Array(pdfBytes.byteLength);
+    copy.set(pdfBytes);
+    const loadingTask = pdfjs.getDocument({
+      data: copy,
+      useWorkerFetch: false,
+      isEvalSupported: false,
+      useSystemFonts: true,
+      ...(useWorker ? {} : { disableWorker: true }),
+    } as Parameters<typeof pdfjs.getDocument>[0]);
+    try {
+      const pdf = await loadingTask.promise;
+      return { loadingTask, pdf };
+    } catch (err) {
+      try {
+        await loadingTask.destroy();
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
+  };
+
+  if (isBrowser && !pdfJsWorkerDisabledPermanently) {
+    try {
+      const { loadingTask, pdf } = await tryOpen(true);
+      return { pdfjs, loadingTask, pdf, workerFallbackUsed: false };
+    } catch {
+      // Automatically fall back to reliable in-process pdf.js if Worker fails on Safari/PWA/subpath!
+      pdfJsWorkerDisabledPermanently = true;
+      const { loadingTask, pdf } = await tryOpen(false);
+      return { pdfjs, loadingTask, pdf, workerFallbackUsed: true };
+    }
   }
 
-  // Pass a detached copy so pdf.js never transfers/neuters the caller's Uint8Array buffer
-  const dataCopy = new Uint8Array(pdfBytes.byteLength);
-  dataCopy.set(pdfBytes);
+  const { loadingTask, pdf } = await tryOpen(false);
+  return { pdfjs, loadingTask, pdf, workerFallbackUsed: isBrowser };
+}
 
-  const loadingTask = pdfjs.getDocument({
-    data: dataCopy,
-    useWorkerFetch: false,
-    isEvalSupported: false,
-    useSystemFonts: true,
-    ...(isBrowser ? {} : { disableWorker: true }),
-  } as Parameters<typeof pdfjs.getDocument>[0]);
+/**
+ * Full on-device PDF Book Analyzer powered by lazy-loaded pdfjs-dist (with automatic
+ * non-worker fallback so mobile Safari/PWA never fails silently).
+ */
+export async function analyzePdfBook(
+  pdfBytes: Uint8Array,
+  pageDimensions?: ReadonlyArray<{ width: number; height: number; isLandscape: boolean }>,
+  onProgress?: (done: number, total: number, message: string) => void,
+): Promise<BookAnalysis> {
+  const { loadingTask, pdf, workerFallbackUsed } = await openPdfJsWithFallback(pdfBytes);
 
   try {
-    const pdf = await loadingTask.promise;
     const pageCount = pdf.numPages;
 
-    // 1) Extract native PDF Outlines (resolving both explicit & named destinations!)
+    // 1) Extract multi-level native PDF Outlines (resolving explicit & named destinations + nested chapters!)
     const rawOutlines: RawOutlineAnchor[] = [];
     try {
       const outlineTree = await pdf.getOutline();
       if (outlineTree && outlineTree.length > 0) {
-        const resolveOutlineItem = async (
-          item: { title?: string; dest?: unknown },
+        interface OutlineNode {
+          title?: string;
+          dest?: unknown;
+          items?: OutlineNode[];
+        }
+
+        const resolveNode = async (
+          item: OutlineNode,
+          depth: number,
         ): Promise<RawOutlineAnchor | null> => {
           const title = (item.title ?? '').trim();
           if (!title) return null;
@@ -832,14 +1191,14 @@ export async function analyzePdfBook(
           if (Array.isArray(destArray) && destArray.length > 0) {
             const refOrNum = destArray[0];
             if (typeof refOrNum === 'number') {
-              return { title, page: refOrNum + 1 };
+              return { title, page: refOrNum + 1, depth };
             }
             if (refOrNum && typeof refOrNum === 'object') {
               try {
                 const idx = await pdf.getPageIndex(
                   refOrNum as Parameters<typeof pdf.getPageIndex>[0],
                 );
-                return { title, page: idx + 1 };
+                return { title, page: idx + 1, depth };
               } catch {
                 return null;
               }
@@ -848,30 +1207,49 @@ export async function analyzePdfBook(
           return null;
         };
 
-        // If top level only has 1 root wrapper (e.g. book title), walk its children
-        const nodes =
+        const depth0: RawOutlineAnchor[] = [];
+        const depth1: RawOutlineAnchor[] = [];
+
+        const rootNodes: OutlineNode[] =
           outlineTree.length === 1 &&
           Array.isArray(outlineTree[0]?.items) &&
           outlineTree[0]!.items.length >= 2
-            ? outlineTree[0]!.items
-            : outlineTree;
+            ? (outlineTree[0]!.items as OutlineNode[])
+            : (outlineTree as OutlineNode[]);
 
-        for (const node of nodes.slice(0, 120)) {
-          const resolved = await resolveOutlineItem(node);
-          if (resolved) rawOutlines.push(resolved);
+        for (const node of rootNodes.slice(0, 120)) {
+          const r0 = await resolveNode(node, 0);
+          if (r0) depth0.push(r0);
+          if (Array.isArray(node.items) && node.items.length > 0) {
+            for (const child of node.items.slice(0, 60)) {
+              const r1 = await resolveNode(child, 1);
+              if (r1) depth1.push(r1);
+            }
+          }
+        }
+
+        // If top level only has a few broad Parts (<= 6) while depth-1 holds the real chapters (>= 4),
+        // promote chapter-level nodes so asking for "Capitolo 1 e 2" works directly!
+        const depth1HasChapters = depth1.some((n) => parseChapterNumberFromText(n.title) !== null);
+        if (depth0.length <= 6 && depth1.length >= 4 && depth1HasChapters) {
+          rawOutlines.push(...depth1);
+        } else if (depth0.length >= 2) {
+          rawOutlines.push(...depth0);
+        } else if (depth1.length >= 2) {
+          rawOutlines.push(...depth1);
         }
       }
     } catch {
       // Ignore malformed outline trees
     }
 
-    // 2) Extract structured lines + text from each page
+    // 2) Extract geometrically accurate visual lines & text from every page
     const pages: PageTextRecord[] = [];
     let totalWords = 0;
 
     for (let pNum = 1; pNum <= pageCount; pNum++) {
       if (pNum === 1 || pNum % 5 === 0 || pNum === pageCount) {
-        onProgress?.(pNum, pageCount, `Analisi libro · pagina ${pNum}/${pageCount}`);
+        onProgress?.(pNum, pageCount, `Lettura libro · pagina ${pNum}/${pageCount}`);
       }
 
       const page = await pdf.getPage(pNum);
@@ -879,58 +1257,104 @@ export async function analyzePdfBook(
         const viewport = page.getViewport({ scale: 1 });
         const pageH = Math.max(1, viewport.height);
         const textContent = await page.getTextContent();
+        const styles = (textContent.styles ?? {}) as Record<
+          string,
+          { fontFamily?: string; ascent?: number }
+        >;
 
-        // Group text spans into horizontal visual lines by Y coordinate
+        interface SpanItem {
+          vx: number;
+          vy: number;
+          width: number;
+          fontSize: number;
+          str: string;
+          isBold: boolean;
+        }
+
         const lineBuckets: Array<{
-          y: number;
+          vy: number;
           maxFont: number;
-          parts: Array<{ x: number; str: string }>;
+          hasBold: boolean;
+          parts: SpanItem[];
         }> = [];
 
         for (const item of textContent.items) {
           if (!('str' in item)) continue;
           const str = item.str;
-          if (!str || !str.trim()) continue;
+          if (!str) continue;
           const tx = item.transform;
-          const x = tx ? Number(tx[4]) : 0;
-          const y = tx ? Number(tx[5]) : 0;
+          const rawX = tx ? Number(tx[4]) : 0;
+          const rawY = tx ? Number(tx[5]) : 0;
+          const [vx, vy] = viewport.convertToViewportPoint(rawX, rawY);
           const fontSize = Math.max(
             Number(item.height || 0),
             tx ? Math.hypot(Number(tx[0]), Number(tx[1])) : 10,
           );
+          const width = Math.max(0, Number(item.width || 0));
+          const fontName = 'fontName' in item ? String(item.fontName ?? '') : '';
+          const fontFamily = styles[fontName]?.fontFamily ?? '';
+          const isBold = /bold|black|heavy|demi|semi/i.test(`${fontName} ${fontFamily}`);
 
-          let bucket = lineBuckets.find((b) => Math.abs(b.y - y) <= Math.max(4, fontSize * 0.45));
+          let bucket = lineBuckets.find(
+            (b) => Math.abs(b.vy - vy) <= Math.max(3.5, fontSize * 0.45),
+          );
           if (!bucket) {
-            bucket = { y, maxFont: fontSize, parts: [] };
+            bucket = { vy, maxFont: fontSize, hasBold: isBold, parts: [] };
             lineBuckets.push(bucket);
           }
           bucket.maxFont = Math.max(bucket.maxFont, fontSize);
-          bucket.parts.push({ x, str });
+          if (isBold) bucket.hasBold = true;
+          bucket.parts.push({ vx, vy, width, fontSize, str, isBold });
         }
 
-        // Sort top-to-bottom (higher PDF Y = higher on page)
-        lineBuckets.sort((a, b) => b.y - a.y);
+        // Visual top-to-bottom order (smaller viewport vy = higher on page)
+        lineBuckets.sort((a, b) => a.vy - b.vy);
 
-        const lines: ExtractedLine[] = lineBuckets.map((b) => {
-          b.parts.sort((p1, p2) => p1.x - p2.x);
-          const lineText = b.parts
-            .map((p) => p.str)
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          const yNorm = Math.max(0, Math.min(1, 1 - b.y / pageH));
-          return {
-            text: lineText,
+        const lines: ExtractedLine[] = [];
+        for (const b of lineBuckets) {
+          b.parts.sort((p1, p2) => p1.vx - p2.vx);
+          let colText = '';
+          let hasColumnGap = false;
+          let prevRight = b.parts[0]!.vx;
+
+          for (let k = 0; k < b.parts.length; k++) {
+            const p = b.parts[k]!;
+            if (k > 0) {
+              const gap = p.vx - prevRight;
+              const refFont = Math.max(6, p.fontSize);
+              if (gap > refFont * 1.45) {
+                hasColumnGap = true;
+                if (!colText.endsWith('  ')) colText += '   ';
+              } else if (gap > Math.max(1.2, refFont * 0.14)) {
+                if (!colText.endsWith(' ') && !p.str.startsWith(' ')) {
+                  colText += ' ';
+                }
+              }
+            }
+            colText += p.str;
+            prevRight = Math.max(prevRight, p.vx + p.width);
+          }
+
+          const rawColumnText = colText.trim();
+          const cleanText = rawColumnText.replace(/\s+/g, ' ').trim();
+          if (!cleanText) continue;
+
+          const yNorm = Math.max(0, Math.min(1, b.vy / pageH));
+          lines.push({
+            text: cleanText,
+            rawColumnText,
             fontSize: Number(b.maxFont.toFixed(1)),
             yNorm: Number(yNorm.toFixed(3)),
-          };
-        });
+            isBold: b.hasBold,
+            hasColumnGap,
+          });
+        }
 
         const fullText = lines.map((l) => l.text).join('\n');
         const words = tokenizeContentWords(fullText);
         totalWords += words.length;
 
-        const topHeading = lines.find((l) => l.yNorm <= 0.35 && l.text.length >= 3)?.text ?? null;
+        const topHeading = lines.find((l) => l.yNorm <= 0.38 && l.text.length >= 2)?.text ?? null;
 
         pages.push({
           pageNumber: pNum,
@@ -944,24 +1368,246 @@ export async function analyzePdfBook(
         page.cleanup();
       }
 
-      if (pNum % 12 === 0) {
+      if (pNum % 10 === 0) {
         await yieldToMainThread();
       }
     }
 
     const structure = analyzePageTextsIntoChapters(pages, pageDimensions, rawOutlines);
+    const tocEntriesCount = extractPrintedTocEntries(pages).length;
+
     return {
       pageCount,
       hasDigitalText: totalWords >= 20,
       totalWords,
       pages,
       ...structure,
+      diagnostics: {
+        workerFallbackUsed,
+        outlinesFound: rawOutlines.length,
+        tocEntriesFound: tocEntriesCount,
+        ocrScanned: false,
+      },
     };
   } finally {
     try {
       await loadingTask.destroy();
     } catch {
-      // Ignore worker destroy cleanup errors
+      // Ignore cleanup errors
+    }
+  }
+}
+
+/**
+ * On-device OCR Book Reader for SCANNED image-only PDF books (0 selectable digital text).
+ * Phase 1: Fast OCR of front & back pages to read the printed Table of Contents (Indice).
+ * Phase 2: If no Indice is found, OCRs ONLY the top 34% heading strip of pages to detect
+ * printed chapter headings rapidly without running out of mobile RAM.
+ */
+export async function scanScannedPdfBookWithOcr(
+  pdfBytes: Uint8Array,
+  language: OcrLanguage = 'ita+eng',
+  onProgress?: (percent: number, message: string) => void,
+  signal?: AbortSignal,
+): Promise<BookAnalysis> {
+  if (typeof document === 'undefined') {
+    throw new Error('La scansione OCR dei PDF immagine richiede un browser.');
+  }
+
+  const { loadingTask, pdf, workerFallbackUsed } = await openPdfJsWithFallback(pdfBytes);
+
+  const renderPageStripToJpeg = async (
+    pNum: number,
+    cropTopFraction: number,
+    scale: number,
+  ): Promise<{ bytes: Uint8Array; width: number; height: number }> => {
+    const page = await pdf.getPage(pNum);
+    const canvas = document.createElement('canvas');
+    try {
+      const viewport = page.getViewport({ scale });
+      const targetH = Math.max(80, Math.round(viewport.height * cropTopFraction));
+      canvas.width = Math.round(viewport.width);
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas 2D non disponibile');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({ canvasContext: ctx, viewport, canvas } as Parameters<
+        typeof page.render
+      >[0]).promise;
+
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Errore codifica pagina OCR'))),
+          'image/jpeg',
+          0.82,
+        );
+      });
+      return {
+        bytes: new Uint8Array(await blob.arrayBuffer()),
+        width: canvas.width,
+        height: canvas.height,
+      };
+    } finally {
+      page.cleanup();
+      releaseCanvas(canvas);
+    }
+  };
+
+  const ocrTextToPageRecord = (pageNumber: number, rawText: string, maxYNorm: number): PageTextRecord => {
+    const rawLines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    const lines: ExtractedLine[] = rawLines.map((line, idx) => ({
+      text: line.replace(/\s+/g, ' '),
+      rawColumnText: line,
+      fontSize: idx < 3 ? 16 : 11,
+      yNorm: Number((((idx + 0.5) / Math.max(1, rawLines.length)) * maxYNorm).toFixed(3)),
+      isBold: idx < 2,
+      hasColumnGap: /\s{2,}|\.{2,}/.test(line),
+    }));
+    const fullText = lines.map((l) => l.text).join('\n');
+    const words = tokenizeContentWords(fullText);
+    return {
+      pageNumber,
+      text: fullText,
+      lines,
+      topHeading: lines[0]?.text ?? null,
+      keywords: words.slice(0, 12),
+      wordCount: words.length,
+    };
+  };
+
+  try {
+    const pageCount = pdf.numPages;
+    const pagesMap = new Map<number, PageTextRecord>();
+
+    // Phase 1: Scan front (1..10) & back (last 8) full pages for a printed Indice / Sommario
+    const tocScanPages: number[] = [];
+    for (let p = 1; p <= Math.min(pageCount, 10); p++) tocScanPages.push(p);
+    if (pageCount > 14) {
+      for (let p = Math.max(11, pageCount - 7); p <= pageCount; p++) tocScanPages.push(p);
+    }
+
+    for (let i = 0; i < tocScanPages.length; i++) {
+      if (signal?.aborted) break;
+      const pNum = tocScanPages[i]!;
+      onProgress?.(
+        Math.round(((i + 1) / Math.max(1, tocScanPages.length)) * 35),
+        `OCR ricerca Indice · pagina ${pNum}/${pageCount}`,
+      );
+      const img = await renderPageStripToJpeg(pNum, 1.0, 1.15);
+      const ocr = await runOcrOnImage(img.bytes, 'image/jpeg', img.width, img.height, language);
+      pagesMap.set(pNum, ocrTextToPageRecord(pNum, ocr.text, 1.0));
+      await yieldToMainThread();
+    }
+
+    // Build initial array and check if printed Indice was already found!
+    const buildCurrentPages = (): PageTextRecord[] =>
+      Array.from({ length: pageCount }, (_, i) => {
+        const pNum = i + 1;
+        return (
+          pagesMap.get(pNum) ?? {
+            pageNumber: pNum,
+            text: '',
+            lines: [],
+            topHeading: null,
+            keywords: [],
+            wordCount: 0,
+          }
+        );
+      });
+
+    let currentPages = buildCurrentPages();
+    const tocEntries = extractPrintedTocEntries(currentPages);
+    if (tocEntries.length >= 2) {
+      // Calibrate offset by OCRing top strip of 2 candidate pages around first chapter
+      const firstPrinted = tocEntries[0]!.printedPage;
+      const probes = [firstPrinted, firstPrinted + 2, firstPrinted + 4, firstPrinted + 6].filter(
+        (p) => p >= 1 && p <= pageCount && !pagesMap.has(p),
+      );
+      for (const pNum of probes.slice(0, 3)) {
+        if (signal?.aborted) break;
+        onProgress?.(55, `Calibrazione pagina Indice · pag. ${pNum}/${pageCount}`);
+        const img = await renderPageStripToJpeg(pNum, 0.36, 1.15);
+        const ocr = await runOcrOnImage(img.bytes, 'image/jpeg', img.width, img.height, language);
+        pagesMap.set(pNum, ocrTextToPageRecord(pNum, ocr.text, 0.36));
+      }
+      currentPages = buildCurrentPages();
+      const calibrated = calibratePrintedToc(tocEntries, currentPages);
+      if (calibrated.length >= 2) {
+        const structure = analyzePageTextsIntoChapters(currentPages);
+        const totalWords = currentPages.reduce((acc, p) => acc + p.wordCount, 0);
+        onProgress?.(100, `Trovati ${structure.chapters.length} capitoli dall'Indice OCR!`);
+        return {
+          pageCount,
+          hasDigitalText: true,
+          totalWords,
+          pages: currentPages,
+          ...structure,
+          detectionMethod: 'ocr-scan',
+          summary: `OCR completato sull'indice del libro scansionato: rilevati ${structure.chapters.length} capitoli.`,
+          diagnostics: {
+            workerFallbackUsed,
+            outlinesFound: 0,
+            tocEntriesFound: tocEntries.length,
+            ocrScanned: true,
+          },
+        };
+      }
+    }
+
+    // Phase 2: Fast top-35% heading strip OCR across remaining pages (up to 120 pages max per pass)
+    const remaining: number[] = [];
+    const stride = pageCount > 120 ? 2 : 1;
+    for (let p = 1; p <= pageCount; p += stride) {
+      if (!pagesMap.has(p)) remaining.push(p);
+    }
+
+    for (let i = 0; i < remaining.length; i++) {
+      if (signal?.aborted) break;
+      const pNum = remaining[i]!;
+      onProgress?.(
+        35 + Math.round(((i + 1) / Math.max(1, remaining.length)) * 62),
+        `OCR intestazioni · pagina ${pNum}/${pageCount}`,
+      );
+      const img = await renderPageStripToJpeg(pNum, 0.35, 1.1);
+      const ocr = await runOcrOnImage(img.bytes, 'image/jpeg', img.width, img.height, language);
+      pagesMap.set(pNum, ocrTextToPageRecord(pNum, ocr.text, 0.35));
+      await yieldToMainThread();
+    }
+
+    currentPages = buildCurrentPages();
+    const structure = analyzePageTextsIntoChapters(currentPages);
+    const totalWords = currentPages.reduce((acc, p) => acc + p.wordCount, 0);
+    onProgress?.(100, 'Analisi OCR completata');
+
+    return {
+      pageCount,
+      hasDigitalText: totalWords >= 10,
+      totalWords,
+      pages: currentPages,
+      ...structure,
+      detectionMethod: structure.chapters.length >= 2 ? 'ocr-scan' : structure.detectionMethod,
+      summary:
+        structure.chapters.length >= 2
+          ? `OCR completato sul libro scansionato: trovati ${structure.chapters.length} capitoli.`
+          : `OCR completato (${totalWords} parole lette su ${pageCount} pag.): usa la chat per cercare titoli o intervalli.`,
+      diagnostics: {
+        workerFallbackUsed,
+        outlinesFound: 0,
+        tocEntriesFound: tocEntries.length,
+        ocrScanned: true,
+      },
+    };
+  } finally {
+    await terminateOcrWorker();
+    try {
+      await loadingTask.destroy();
+    } catch {
+      // Ignore cleanup errors
     }
   }
 }

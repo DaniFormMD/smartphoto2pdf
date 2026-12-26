@@ -7,6 +7,7 @@ import {
   FileUp,
   Loader2,
   MessageSquareText,
+  ScanText,
   Scissors,
   SendHorizontal,
   Share2,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { formatBytes, createTrackedObjectUrl, revokeTrackedObjectUrl } from '../lib/memoryGuard';
 import { buildZipArchive } from '../lib/miniZip';
+import { scanScannedPdfBookWithOcr } from '../lib/pdfBookAnalyzer';
 import {
   buildFixedChunkRanges,
   buildRangesFromCutPoints,
@@ -104,6 +106,9 @@ export function SplitPdfSheet({
   const [pdfInfo, setPdfInfo] = useState<ExistingPdfInspection | null>(null);
   const [isLoadingPdf, setIsLoadingPdf] = useState(false);
   const [loadProgressMsg, setLoadProgressMsg] = useState('');
+  const [isScanningOcrBook, setIsScanningOcrBook] = useState(false);
+  const [ocrScanProgress, setOcrScanProgress] = useState('');
+  const ocrAbortRef = useRef<AbortController | null>(null);
 
   // User edits layered over derived defaults
   const [chapterEdits, setChapterEdits] = useState<ChapterSegment[] | null>(null);
@@ -241,6 +246,48 @@ export function SplitPdfSheet({
     } finally {
       setIsLoadingPdf(false);
       setLoadProgressMsg('');
+    }
+  };
+
+  const handleScanScannedBookWithOcr = async () => {
+    if (!pdfBytes || !pdfInfo || isScanningOcrBook) return;
+    const ctrl = new AbortController();
+    ocrAbortRef.current = ctrl;
+    setIsScanningOcrBook(true);
+    setOcrScanProgress('Avvio lettura OCR indice e capitoli...');
+    try {
+      const scannedAnalysis = await scanScannedPdfBookWithOcr(
+        pdfBytes,
+        config.ocr.language === 'eng' ? 'eng' : 'ita+eng',
+        (pct, msg) => setOcrScanProgress(`${pct}% · ${msg}`),
+        ctrl.signal,
+      );
+      setPdfInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              suggestedChapters: scannedAnalysis.chapters,
+              detectionSummary: scannedAnalysis.summary,
+              bookAnalysis: scannedAnalysis,
+            }
+          : prev,
+      );
+      setChapterEdits(null);
+      setChatHistory([]);
+      setCustomQuickReplies(null);
+      onNotify(
+        'success',
+        `OCR completato: rilevate ${scannedAnalysis.chapters.length} sezioni nel libro scansionato.`,
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Errore durante la lettura OCR del PDF.',
+      );
+    } finally {
+      setIsScanningOcrBook(false);
+      setOcrScanProgress('');
+      ocrAbortRef.current = null;
     }
   };
 
@@ -534,6 +581,51 @@ export function SplitPdfSheet({
                   {pdfInfo ? 'Cambia PDF' : 'Carica PDF'}
                 </button>
               </div>
+
+              {pdfInfo && pdfInfo.bookAnalysis && !pdfInfo.bookAnalysis.hasDigitalText && (
+                <div
+                  id="scanned-pdf-ocr-banner"
+                  className="pt-2.5 mt-1 border-t flex items-center justify-between gap-2.5 flex-wrap"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[12px] font-semibold" style={{ color: 'var(--accent)' }}>
+                      PDF scansionato rilevato (pagine immagine)
+                    </p>
+                    <p className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                      {isScanningOcrBook
+                        ? ocrScanProgress || 'Lettura OCR in corso...'
+                        : 'Fai leggere l’indice e i titoli dei capitoli con OCR locale sul dispositivo.'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isScanningOcrBook ? (
+                      <button
+                        type="button"
+                        onClick={() => ocrAbortRef.current?.abort()}
+                        className="min-h-[38px] px-3 rounded-xl text-[12px] font-semibold border cursor-pointer"
+                        style={{
+                          borderColor: 'var(--danger)',
+                          color: 'var(--danger)',
+                        }}
+                      >
+                        Ferma
+                      </button>
+                    ) : (
+                      <button
+                        id="btn-ocr-scan-book"
+                        type="button"
+                        onClick={() => void handleScanScannedBookWithOcr()}
+                        className="min-h-[40px] px-3.5 rounded-xl text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        style={{ backgroundColor: 'var(--accent)', color: '#FAF8F4' }}
+                      >
+                        <ScanText className="w-4 h-4" />
+                        Leggi capitoli con OCR
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
